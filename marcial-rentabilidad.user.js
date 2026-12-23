@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Marcial – Rentabilidad Dubix
 // @namespace    https://github.com/oscarbiach
-// @version      2.17.0
+// @version      2.17.1
 // @description  Marcial Ventas · Rentabilidad, acuerdos por cliente, sugerencias y controles de venta en Dubix.
 // @match        https://app.dubix.com.ar/*
 // @match        https://oscarbiach.github.io/marcial-pedidos/*
@@ -29783,6 +29783,8 @@ if(location.hostname==='app.dubix.com.ar') (()=>{
   busy=false;draw();
  }
  draw();tick();setInterval(tick,700);
+ // Dubix reutiliza las filas al deslizar: acomodar los tildes antes de que se vean en otra.
+ new MutationObserver(()=>{if(mode&&!busy&&!prepared)tick()}).observe(document.body,{childList:true,characterData:true,subtree:true});
 })();
 
 const ticket=typeof location!=='undefined'?takeTicket():null;
