@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Marcial – Seguimiento con un clic
 // @namespace    https://github.com/oscarbiach
-// @version      0.2.0
+// @version      0.2.1
 // @description  Abre el chat de WhatsApp Web con el mensaje escrito y anota el seguimiento en Marcial. El Enter lo da siempre la persona.
 // @updateURL    https://raw.githubusercontent.com/sudorygloria/marcial-ventas/main/marcial-seguimiento.user.js
 // @downloadURL  https://raw.githubusercontent.com/sudorygloria/marcial-ventas/main/marcial-seguimiento.user.js
@@ -236,7 +236,7 @@
     }
     const estilo = document.createElement('style');
     estilo.textContent = `.mk-acc{display:flex;gap:6px;align-items:center;justify-content:flex-end}.mk-b{font-family:inherit;font-weight:600;font-size:13px;line-height:1.2;border:1px solid #102842;background:#102842;color:#fff;border-radius:9px;padding:8px 12px;cursor:pointer;min-width:104px;min-height:34px}
-      .mk-b:hover{background:#1c3f63}.mk-b:focus-visible{outline:3px solid #5b9ee0;outline-offset:2px}.mk-b.cl{background:#fff;color:#102842;border-color:#c5d0dc;min-width:0}.mk-s{margin-top:4px;font-size:13px;font-weight:600;color:#1d5a96}.mk-s.am{color:#8a5300}.mk-s.ok{color:#14713f}
+      .mk-b:hover{background:#1c3f63}.mk-b:focus-visible{outline:3px solid #5b9ee0;outline-offset:2px}.mk-b.cl{background:#fff;color:#102842;border-color:#c5d0dc;min-width:0}.sv-task:has(.mk-b) .sv-resp{white-space:normal;min-width:0;overflow-wrap:anywhere;line-height:1.25}.mk-s{margin-top:4px;font-size:13px;font-weight:600;color:#1d5a96}.mk-s.am{color:#8a5300}.mk-s.ok{color:#14713f}
       .mk-top{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:10px 0}.mk-top .sv-btn{margin:0!important}
       @media(max-width:760px){.mk-acc{flex-direction:column;align-items:stretch}}
       dialog.mk-d{width:min(560px,94vw);border:0;border-radius:16px;padding:20px;color:#17293d;font:15px/1.45 system-ui;box-shadow:0 16px 60px #10284255}dialog.mk-d::backdrop{background:#10284266}dialog.mk-d h2{margin:0 0 4px;font-size:20px}dialog.mk-d label{display:grid;gap:4px;margin-top:12px;font-weight:600}dialog.mk-d textarea{height:62px;font-weight:400;resize:vertical}dialog.mk-d label.op{display:flex;gap:9px;font-weight:400;align-items:start}dialog.mk-d .pie{display:flex;justify-content:flex-end;gap:8px;margin-top:16px}dialog.mk-d textarea{width:100%;box-sizing:border-box;font-family:inherit;font-size:14px;border:1px solid #c5d0dc;border-radius:9px;padding:9px;background:#fff;color:inherit}`;
