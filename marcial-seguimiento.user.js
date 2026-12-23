@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Marcial – Seguimiento con un clic
 // @namespace    https://github.com/oscarbiach
-// @version      0.4.0
+// @version      0.5.0
 // @description  Abre el chat de WhatsApp Web con el mensaje escrito y anota el seguimiento en Marcial. El Enter lo da siempre la persona.
 // @updateURL    https://raw.githubusercontent.com/sudorygloria/marcial-ventas/main/marcial-seguimiento.user.js
 // @downloadURL  https://raw.githubusercontent.com/sudorygloria/marcial-ventas/main/marcial-seguimiento.user.js
@@ -88,10 +88,19 @@
   const GRUPOS = [['Habitual', 'Habituales'], ['Volver a escribir', 'Volver a escribir'], ['Mensaje semanal', 'Mensaje semanal'], ['Dejó de comprar', 'Dejaron de comprar'], ['Única compra', 'Compraron una vez'], ['Esperando', 'Esperando respuesta']];
   const grupoDe = c => (c.estado === 'esc' ? 'Esperando' : c.estado === 'cola' ? 'Cola' : c.etiqueta);
   const TOPE = 10;   // cuántos por día entre los que dejaron de comprar y los que compraron una sola vez
-  const delGrupo = g => { const l = lista(); return l ? l.items.filter(x => grupoDe(x) === g) : []; };
+  const delGrupo = g => { const l = lista(); return l ? l.items.filter(x => grupoDe(x) === g).sort((a, b) => !telDe(a) - !telDe(b)) : []; };   // sin número, al final
   const turno = c => (c.estado === 'esc' ? !dia().hecho[c.clave] : libre(c));
   const grupo = () => { const g = leer('grupo', null); if (g && g.fecha === hoy()) return g.g; const x = GRUPOS.find(y => delGrupo(y[0]).some(libre)) || GRUPOS.find(y => delGrupo(y[0]).length); return x ? x[0] : 'Habitual'; };
   const fijarGrupo = g => poner('grupo', { g, fecha: hoy() });
+  // Recorrido de «Siguiente»: el grupo actual y después los que siguen. «Esperando respuesta» se recorre aparte.
+  const salteados = () => { const x = leer('salteados', null); return x && x.fecha === hoy() ? x.claves : []; };
+  const saltear = clave => poner('salteados', { fecha: hoy(), claves: salteados().filter(x => x !== clave).concat(clave) });
+  const ruta = () => { const g = grupo(), k = GRUPOS.map(x => x[0]).filter(x => x !== 'Esperando'), i = k.indexOf(g); return g === 'Esperando' ? [g] : i < 0 ? k : k.slice(i).concat(k.slice(0, i)); };
+  function proximo(clave) {
+    const no = salteados(), ok = x => turno(x) && x.clave !== clave && !no.includes(x.clave);
+    for (const g of ruta()) { const l = delGrupo(g), c = l.slice(l.findIndex(x => x.clave === clave) + 1).find(ok) || l.find(ok); if (c) return { c, g }; }
+    return null;
+  }
   const nomGrupo = g => (GRUPOS.find(x => x[0] === g) || ['', g])[1];
   const ESTILO = `
     .b{font-family:inherit;font-weight:600;font-size:14px;line-height:1.25;border:1px solid #c5d0dc;background:#fff;color:#17293d;border-radius:9px;padding:9px 12px;cursor:pointer;min-height:38px}
@@ -380,10 +389,10 @@
     }
 
     // ── Recorrido ──
-    async function ir(clave) {
+    async function ir(clave, extra) {
       const c = cliente(clave), n = ++pedido; if (!c) return;
       U = { cand: null, error: '', res: '', aviso: '', plegado: false }; M = { titulo: '', base: null };
-      A = { clave, fecha: hoy(), paso: 'revisando' }; guardar(); pintar();
+      A = Object.assign({ clave, fecha: hoy(), paso: 'revisando' }, extra); guardar(); pintar();
       try {
         const r = await pedir('revisar', clave, 20000); if (n !== pedido) return;
         if (r.freno) { hecho(clave, r.freno); return paso('fin', { texto: r.freno }); }
@@ -457,10 +466,14 @@
     }
     function deshacer() { const o = leer('op:' + A.op, null); if (!o || o.estado === 'ok' || !o.desde || o.desde <= Date.now()) return pintar(); GM_deleteValue('op:' + A.op); hecho(A.clave, A.antes === 'enviado' ? 'Escrito hoy' : ''); paso(A.antes, { op: '' }); }
     function siguiente() {
-      const g = grupo(), l = delGrupo(g), i = A ? l.findIndex(x => x.clave === A.clave) : -1, ok = x => turno(x) && (!A || x.clave !== A.clave);
-      const c = l.slice(i + 1).find(ok) || l.find(ok);
-      if (c) return limpiarYseguir(() => ir(c.clave)); limpiarYseguir(() => { A = null; guardar(); U.aviso = `Terminaste con «${nomGrupo(g)}»`; pintar(); });
+      const c = A && cliente(A.clave); if (c && turno(c)) saltear(c.clave);   // quedó sin resolver: no se vuelve a ofrecer hasta repasar los salteados
+      const de = grupo(), n = proximo(A && A.clave);
+      if (n) return limpiarYseguir(() => { if (n.g !== de) fijarGrupo(n.g); ir(n.c.clave, n.g !== de ? { cambio: [de, n.g] } : null); });
+      limpiarYseguir(() => { A = null; guardar(); U.aviso = 'Terminaste el recorrido'; pintar(); });
     }
+    function repasar() { A = null; guardar(); poner('salteados', { fecha: hoy(), claves: [] }); if (grupo() !== 'Esperando') fijarGrupo(GRUPOS[0][0]); siguiente(); }
+    const pendientes = () => ruta().flatMap(g => delGrupo(g)).filter(turno);
+    const final = () => { const n = pendientes().filter(x => salteados().includes(x.clave)).length; return [nota('ok', grupo() === 'Esperando' ? 'No queda nadie más para revisar' : 'Terminaste con los clientes de hoy', !n ? '' : grupo() === 'Esperando' ? `${n === 1 ? 'Queda 1' : `Quedan ${n}`} sin respuesta anotada.` : `${n === 1 ? 'Quedó 1 salteado' : `Quedaron ${n} salteados`}.`), n ? el('div', { class: 'op' }, B(grupo() === 'Esperando' ? 'Revisar de nuevo' : n === 1 ? 'Volver al salteado' : 'Repasar los salteados', repasar, 'p')) : null]; };
     // Al saltear, saca del cuadro solo el texto que puso la extensión y nadie tocó.
     async function limpiarYseguir(f) { if (A && A.paso === 'escribir' && A.puse && enSuChat() && texto() === A.puse.trim()) await meter(''); f(); }
     function numero(tel, key) {
@@ -544,16 +557,16 @@
       const hay = !!(A || U.aviso) && !U.plegado; correr(hay);
       if (!A && !U.aviso && !l) return raiz.replaceChildren();
       if (!hay) return raiz.replaceChildren(el('button', { type: 'button', class: 'sol', on: () => { U.plegado = false; if (!A) siguiente(); else pintar(); } }, 'Seguimiento'));
-      const quedan = l ? delGrupo(grupo()).filter(turno).length : 0, cerrado = A && ['enviado', 'fin'].includes(A.paso);
-      const otros = delGrupo(grupo()).some(x => turno(x) && (!A || x.clave !== A.clave));
+      const quedan = l ? pendientes().length : 0, cerrado = A && ['enviado', 'fin'].includes(A.paso);
+      const otros = !!proximo(A && A.clave);
       raiz.replaceChildren(el('div', { class: 'panel', role: 'complementary', 'aria-label': 'Seguimiento Marcial' },
         el('div', { class: 'cab' }, 'Seguimiento', el('span', {}, `Quedan ${quedan}`), el('button', { type: 'button', 'aria-label': 'Ocultar panel', on: () => { U.plegado = true; pintar(); } }, '✕')),
-        el('div', { class: 'cu' }, !A ? nota('ok', U.aviso, otros ? '' : 'Para seguir, elegí otro grupo en Marcial, en Clientes de hoy.') : !c ? nota('am', 'Este cliente ya no está en la lista', 'Actualizá la agenda en Marcial.') : [el('div', {}, el('h2', {}, c.nombre), el('span', { class: 'pill' }, c.etiqueta), el('div', { class: 'sub' }, c.motivo)), cuerpo(c), cerrado && !quedan ? nota('ok', `Terminaste con «${nomGrupo(grupo())}»`, 'Para seguir, elegí otro grupo en Marcial, en Clientes de hoy.') : null]),
-        el('div', { class: 'pie' }, B(cerrado || !A ? 'Siguiente' : 'Saltear por ahora', siguiente, cerrado ? 'p' : '', !otros))));
+        el('div', { class: 'cu' }, !A ? final() : !c ? nota('am', 'Este cliente ya no está en la lista', 'Actualizá la agenda en Marcial.') : [A.cambio && !cerrado ? nota('ok', `Terminaste con «${nomGrupo(A.cambio[0])}»`, `Ahora sigue «${nomGrupo(A.cambio[1])}».`) : null, el('div', {}, el('h2', {}, c.nombre), el('span', { class: 'pill' }, c.etiqueta), el('div', { class: 'sub' }, c.motivo)), cuerpo(c), cerrado && !otros ? final() : null]),
+        el('div', { class: 'pie' }, B(cerrado || !A ? 'Siguiente' : 'Saltear por ahora', siguiente, cerrado ? 'p' : '', !otros && (cerrado || !A)))));
     }
 
     // El pedido de abrir un chat viene de Marcial. Lo toma la pestaña de WhatsApp que ya está abierta; si no hay, la recién abierta.
-    function tomar(a) { if (!a || Date.now() - a.ts > 90000 || (leer('visto', {}) || {}).id === a.id) return false; poner('visto', { id: a.id }); try { window.focus(); } catch (e) { /* la persona cambia de pestaña */ } limpiarYseguir(() => ir(a.clave)); return true; }
+    function tomar(a) { if (!a || Date.now() - a.ts > 90000 || (leer('visto', {}) || {}).id === a.id) return false; poner('visto', { id: a.id }); try { window.focus(); } catch (e) { /* la persona cambia de pestaña */ } poner('salteados', { fecha: hoy(), claves: [] }); limpiarYseguir(() => ir(a.clave)); return true; }
     GM_addValueChangeListener('abrir', (k, v, a) => tomar(a));
     ['lista', 'dia', 'grupo'].forEach(k => GM_addValueChangeListener(k, () => pintar(true)));
     setInterval(() => { mirarEnvio(); if (A && A.fecha !== hoy()) { A = null; guardar(); pintar(); } }, 700);
