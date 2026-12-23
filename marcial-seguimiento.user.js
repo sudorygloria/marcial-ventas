@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Marcial – Seguimiento con un clic
 // @namespace    https://github.com/oscarbiach
-// @version      0.3.0
+// @version      0.4.0
 // @description  Abre el chat de WhatsApp Web con el mensaje escrito y anota el seguimiento en Marcial. El Enter lo da siempre la persona.
 // @updateURL    https://raw.githubusercontent.com/sudorygloria/marcial-ventas/main/marcial-seguimiento.user.js
 // @downloadURL  https://raw.githubusercontent.com/sudorygloria/marcial-ventas/main/marcial-seguimiento.user.js
@@ -84,10 +84,11 @@
   const cliente = clave => { const l = lista(); return l && l.items.find(x => x.clave === clave); };
   const telDe = c => (leer('numeros', {})[c.clave] || {}).tel || (c.tels.length === 1 ? c.tels[0] : '');
   const libre = c => c.estado === 'pend' && !c.freno && !dia().hecho[c.clave];
-  // Los clientes se recorren por grupo: primero los que tienen número. El grupo elegido se recuerda en esta PC.
-  const GRUPOS = [['Habitual', 'Habituales'], ['Volver a escribir', 'Volver a escribir'], ['Dejó de comprar', 'Dejaron de comprar'], ['Única compra', 'Compraron una vez'], ['Esperando', 'Esperando respuesta']];
-  const grupoDe = c => (c.estado === 'esc' ? 'Esperando' : c.etiqueta);
-  const delGrupo = g => { const l = lista(); return l ? l.items.filter(x => grupoDe(x) === g).sort((a, b) => !telDe(a) - !telDe(b)) : []; };
+  // Los clientes se recorren por grupo: primero los que más seguido compran. El grupo elegido se recuerda en esta PC.
+  const GRUPOS = [['Habitual', 'Habituales'], ['Volver a escribir', 'Volver a escribir'], ['Mensaje semanal', 'Mensaje semanal'], ['Dejó de comprar', 'Dejaron de comprar'], ['Única compra', 'Compraron una vez'], ['Esperando', 'Esperando respuesta']];
+  const grupoDe = c => (c.estado === 'esc' ? 'Esperando' : c.estado === 'cola' ? 'Cola' : c.etiqueta);
+  const TOPE = 10;   // cuántos por día entre los que dejaron de comprar y los que compraron una sola vez
+  const delGrupo = g => { const l = lista(); return l ? l.items.filter(x => grupoDe(x) === g) : []; };
   const turno = c => (c.estado === 'esc' ? !dia().hecho[c.clave] : libre(c));
   const grupo = () => { const g = leer('grupo', null); if (g && g.fecha === hoy()) return g.g; const x = GRUPOS.find(y => delGrupo(y[0]).some(libre)) || GRUPOS.find(y => delGrupo(y[0]).length); return x ? x[0] : 'Habitual'; };
   const fijarGrupo = g => poner('grupo', { g, fecha: hoy() });
@@ -125,7 +126,7 @@
       if (!r.error) cargar = { ts: Date.now(), nombres: new Set((r.data || []).map(x => norm(x.cliente)).filter(Boolean)) };
     }
     const cant = i => { try { const f = global('itemLabelCorto'); if (f) return f(i); } catch (e) { /* sin medida */ } return String(i.qty); };
-    function armarItem(t) {
+    function armarItem(t, semanal) {
       const e = E(), c = t.c, ctx = W.SegUI.contexto(c.nombre, { pedidos: 6, sinCargar: true }), ps = (ctx && ctx.pedidos) || [];
       const esRepo = p => String(p.notas || '').startsWith('🔁 REPOSICIÓN'), f = p => String(p.fechaPedido || p.fecha || '').slice(0, 10);
       const u = ps.filter(p => !esRepo(p)).sort((a, b) => f(b).localeCompare(f(a)))[0];
@@ -138,8 +139,9 @@
       // Marcial lo vuelve a mostrar a los 2 días hábiles; acá sigue esperando hasta cumplir la semana, salvo que alguien le haya puesto fecha.
       const ult = t.escrito || (t.noContesto && t.contacto ? ymdAR(new Date(t.contacto.creado_en)) : ''), semana = !freno && t.reescribir && !t.movido && ult && hoy() < proxima(ult);
       const tels = [...(vinc.porNombre.get(c.clave) || [])];
-      return { clave: c.clave, nombre: c.nombre, estado: t.estado === 'escribi' || semana ? 'esc' : 'pend', escrito: ult, semana: semana ? `${t.noContesto ? 'No contestó' : 'Le escribimos'} ${cuando(ult)} · le toca de nuevo el ${larga(proxima(ult))}` : '', ultimo: c.ultimo, freno,
-        tipo: t.reescribir ? 'volver' : t.tipo === 'recupero' ? 'recuperar' : 'habitual', etiqueta: t.reescribir ? 'Volver a escribir' : c.n === 1 ? 'Única compra' : { habitual: 'Habitual', unica: 'Única compra', recupero: 'Dejó de comprar' }[t.tipo],
+      const rec = c.n === 1 || t.tipo !== 'habitual';
+      return { clave: c.clave, nombre: c.nombre, rec, tope: rec && !t.movido && !t.recurrente, seg: c.intervaloPropio ? c.intervalo : 9999, estado: t.estado === 'escribi' || semana ? 'esc' : 'pend', escrito: ult, semana: semana ? `${t.noContesto ? 'No contestó' : 'Le escribimos'} ${cuando(ult)} · le toca de nuevo el ${larga(proxima(ult))}` : '', ultimo: c.ultimo, freno,
+        tipo: t.reescribir ? 'volver' : t.tipo === 'recupero' ? 'recuperar' : 'habitual', etiqueta: semanal ? 'Mensaje semanal' : t.reescribir && !rec ? 'Volver a escribir' : c.n === 1 ? 'Única compra' : { habitual: 'Habitual', unica: 'Única compra', recupero: 'Dejó de comprar' }[t.tipo],
         motivo: ult && (t.reescribir || t.estado === 'escribi') ? `Le escribimos ${cuando(ult)}${semana || t.estado === 'escribi' ? ` · si no pide, le toca el ${larga(proxima(ult))}` : ' y no pidió'}` : c.n === 1 ? `Compró una sola vez, hace ${c.dias} días` : `${c.dias} días sin pedir · suele pedir cada ${cada}`,
         tels: tels.some(x => vinc.compartidos.has(x)) ? [] : tels, opciones: tels,
         ult: u ? { fecha: f(u), items: (u.items || []).slice(0, 12).map(i => `${cant(i)} ${i.prod}`) } : null,
@@ -156,8 +158,18 @@
         const d = e.ag.dias.find(x => x.hoy), pend = new Map(), esp = new Map();
         if (d && d.fecha === hoy()) d.tarjetas.forEach(t => { if (t.estado === 'pendiente') pend.set(t.clave, t); });
         e.ag.dias.forEach(x => x.tarjetas.forEach(t => { if (t.estado === 'escribi' && !t.recurrente) esp.set(t.clave, t); }));
-        const prio = t => Number(t.reescribir || t.atrasado || t.tipo === 'recupero');
-        const items = [...pend.values()].sort((a, b) => prio(b) - prio(a) || a.nombre.localeCompare(b.nombre, 'es')).concat([...esp.values()]).map(armarItem);
+        // Los habituales a los que todavía no les toca por su ritmo reciben igual un mensaje por semana, contada desde su último pedido o contacto.
+        const semanales = !d || d.fecha !== hoy() ? [] : [...e.ag.porCliente.values()].filter(t => {
+          if (t.tipo !== 'habitual' || t.c.n === 1 || t.estado !== 'pendiente' || t.movido || t.dia <= hoy() || pend.has(t.clave)) return false;
+          const con = t.c.contacto || t.contacto, ref = [t.c.ultimo, t.escrito || '', con && con.creado_en ? ymdAR(new Date(con.creado_en)) : ''].sort().pop();
+          return hoy() >= proxima(ref);
+        });
+        const orden = (a, b) => a.seg - b.seg || a.nombre.localeCompare(b.nombre, 'es');
+        const items = [...pend.values()].map(t => armarItem(t)).concat(semanales.map(t => armarItem(t, true))).sort(orden).concat([...esp.values()].map(t => armarItem(t)).sort((a, b) => a.escrito.localeCompare(b.escrito) || orden(a, b)));
+        // El cupo del día se elige una sola vez: primero a quienes nunca se les escribió, después a los que hace más que no se les escribe; dentro de eso, los que más seguido compraban.
+        let cupo = leer('cupo', null);
+        if (!cupo || cupo.fecha !== hoy()) poner('cupo', cupo = { fecha: hoy(), claves: items.filter(x => x.tope && x.estado === 'pend' && !x.freno).sort((a, b) => a.escrito.localeCompare(b.escrito) || orden(a, b)).slice(0, TOPE).map(x => x.clave) });
+        items.forEach(x => { if (x.tope && x.estado === 'pend' && !x.freno && !cupo.claves.includes(x.clave)) x.estado = 'cola'; });
         const h = JSON.stringify([hoy(), quien(), items]);
         if (h !== huella) { huella = h; poner('lista', { fecha: hoy(), usuario: quien(), ts: Date.now(), items }); }
       } finally { armando = false; }
@@ -236,7 +248,7 @@
     // ── Lo que se agrega a la pantalla ──
     let dibujar = null;   // redibuja «Clientes de hoy» cuando está abierto
     async function abrir(clave) {
-      const it = cliente(clave); if (it) fijarGrupo(grupoDe(it));
+      const it = cliente(clave); if (it) fijarGrupo(it.estado === 'cola' ? it.etiqueta : grupoDe(it));
       const id = uuid(); poner('abrir', { id, clave, ts: Date.now() });
       await esperar(900);
       if ((leer('visto', {}) || {}).id === id) return;   // ya hay un WhatsApp Web abierto: lo toma esa pestaña
@@ -251,7 +263,7 @@
       .mk-h .cab{display:flex;align-items:center;gap:12px;background:#102842;color:#fff;padding:14px 20px}.mk-h .cab h2{margin:0;font-size:20px;flex:1;color:#fff}.mk-h .cab button{border:0;background:none;color:#fff;font-size:20px;min-width:38px;min-height:38px;border-radius:8px;cursor:pointer}.mk-h .cab button:hover{background:#ffffff22}.mk-h .cab button:focus-visible{outline:3px solid #8ec0f5}
       .mk-h .her{padding:14px 20px 12px;border-bottom:1px solid #e1e8f0;display:grid;gap:12px}.mk-h .fila{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.mk-h input{flex:1;min-width:180px;font:inherit;border:1px solid #c5d0dc;border-radius:9px;padding:8px 12px;background:#fff;color:inherit}.mk-h input:focus-visible,.mk-h .gr:focus-visible{outline:3px solid #5b9ee0;outline-offset:1px}
       .mk-h .gr{font:inherit;font-size:14px;border:1px solid #c5d0dc;background:#fff;color:#17293d;border-radius:99px;padding:6px 13px;cursor:pointer}.mk-h .gr[aria-pressed=true]{background:#102842;color:#fff;border-color:#102842}
-      .mk-h ul{list-style:none;margin:0;padding:0 20px 20px;overflow:auto;flex:1}.mk-h li{display:flex;gap:14px;align-items:center;padding:13px 0;border-bottom:1px solid #e7edf3}.mk-h li>div{flex:1;min-width:0;overflow-wrap:anywhere}.mk-h li b{font-size:16px}.mk-h li p{margin:0;color:#50647a;font-size:14px}.mk-h .pi{font-size:12px;font-weight:600;background:#e8eef5;border-radius:99px;padding:2px 9px;margin-left:8px;white-space:nowrap}.mk-h li.vacio{color:#50647a;justify-content:center;padding:40px 0;text-align:center}
+      .mk-h ul{list-style:none;margin:0;padding:0 20px 20px;overflow:auto;flex:1}.mk-h li{display:flex;gap:14px;align-items:center;padding:13px 0;border-bottom:1px solid #e7edf3}.mk-h li>div{flex:1;min-width:0;overflow-wrap:anywhere}.mk-h li b{font-size:16px}.mk-h li p{margin:0;color:#50647a;font-size:14px}.mk-h .pi{font-size:12px;font-weight:600;background:#e8eef5;border-radius:99px;padding:2px 9px;margin-left:8px;white-space:nowrap}.mk-h li.nota{color:#50647a;font-size:14px;border:0}.mk-h li.vacio{color:#50647a;justify-content:center;padding:40px 0;text-align:center}
       @media(max-width:760px){.mk-acc{flex-direction:column;align-items:stretch}}
       dialog.mk-d{width:min(560px,94vw);border:0;border-radius:16px;padding:20px;color:#17293d;font:15px/1.45 system-ui;box-shadow:0 16px 60px #10284255}dialog.mk-d::backdrop{background:#10284266}dialog.mk-d h2{margin:0 0 4px;font-size:20px}dialog.mk-d label{display:grid;gap:4px;margin-top:12px;font-weight:600}dialog.mk-d textarea{height:62px;font-weight:400;resize:vertical}dialog.mk-d label.op{display:flex;gap:9px;font-weight:400;align-items:start}dialog.mk-d .pie{display:flex;justify-content:flex-end;gap:8px;margin-top:16px}dialog.mk-d textarea{width:100%;box-sizing:border-box;font-family:inherit;font-size:14px;border:1px solid #c5d0dc;border-radius:9px;padding:9px;background:#fff;color:inherit}`;
     document.head.append(estilo);
@@ -261,7 +273,7 @@
       try {
         const porClave = new Map(l.items.map(x => [x.clave, x])), d = dia();
         document.querySelectorAll('#sc-raiz li.sv-task[data-k]').forEach(li => {
-          const c = porClave.get(li.dataset.k), h = c && d.hecho[c.clave], sig = !c || c.estado !== 'pend' ? [(c && c.semana) || '', 'ok'] : h ? [h, 'ok'] : c.freno ? [c.freno, 'ok'] : !telDe(c) ? ['Falta confirmar su número', 'am'] : ['', ''];
+          const c = porClave.get(li.dataset.k), h = c && d.hecho[c.clave], sig = !c || c.estado !== 'pend' ? [c && c.estado === 'cola' ? 'Queda para otro día' : (c && c.semana) || '', 'ok'] : h ? [h, 'ok'] : c.freno ? [c.freno, 'ok'] : !telDe(c) ? ['Falta confirmar su número', 'am'] : ['', ''];
           const btn = c && c.estado === 'pend' && !h && !c.freno ? (telDe(c) ? 'Escribirle' : 'Buscar número') : '', marca = btn + '|' + sig.join('|');
           if (li.dataset.mk === marca) return; li.dataset.mk = marca;
           li.querySelectorAll('.mk-b,.mk-s').forEach(x => x.remove());
@@ -270,7 +282,7 @@
         });
         // Un solo lugar para trabajar: reemplaza en esta PC al botón que copiaba la lista para ChatGPT.
         const kpis = document.querySelector('#sc-raiz .sv-kpis'), viejo = document.querySelector('#sc-raiz .mk-top');
-        const n = g => delGrupo(g).filter(libre).length, det = [[n('Habitual'), 'habitual', 'habituales'], [n('Volver a escribir'), 'para volver a escribirle', 'para volver a escribirles']].filter(x => x[0]).map(x => `${x[0]} ${x[0] === 1 ? x[1] : x[2]}`).join(' · ');
+        const n = g => delGrupo(g).filter(libre).length, det = [[n('Habitual'), 'habitual', 'habituales'], [n('Volver a escribir'), 'para volver a escribirle', 'para volver a escribirles'], [n('Mensaje semanal'), 'mensaje semanal', 'mensajes semanales'], [n('Dejó de comprar') + n('Única compra'), 'para recuperar', 'para recuperar']].filter(x => x[0]).map(x => `${x[0]} ${x[0] === 1 ? x[1] : x[2]}`).join(' · ');
         const t = (l.items.length ? det || 'Los habituales ya están al día' : 'No hay nadie para hoy') + (feriado(hoy()) ? ' · Hoy es feriado' : '');
         if (kpis && l.items.length && (!viejo || viejo.dataset.t !== t)) {
           const caja = el('div', { class: 'mk-top' }, el('div', {}, el('b', {}, 'Clientes de hoy'), el('span', {}, t)), el('button', { type: 'button', class: 'mk-b', on: clientesDeHoy }, 'Escribirles por WhatsApp')); caja.dataset.t = t;
@@ -285,7 +297,7 @@
       const b = (t, on, cls) => el('button', { type: 'button', class: 'mk-b ' + (cls || ''), on }, t), emp = el('span', {});
       const fila = c => {
         const h = dia().hecho[c.clave], esp = c.estado === 'esc', listo = !esp && (h || c.freno), tel = telDe(c);
-        return el('li', {}, el('div', {}, el('b', {}, c.nombre), el('span', { class: 'pi' }, esp ? 'Esperando' : c.etiqueta), el('p', {}, c.motivo), h || listo ? el('div', { class: 'mk-s ok' }, h || listo) : !tel ? el('div', { class: 'mk-s am' }, 'Falta confirmar su número') : null, c.repo.length ? el('div', { class: 'mk-s am' }, 'Tiene una reposición pendiente') : null),
+        return el('li', {}, el('div', {}, el('b', {}, c.nombre), el('span', { class: 'pi' }, esp ? 'Esperando' : c.etiqueta), el('p', {}, c.motivo), h || listo ? el('div', { class: 'mk-s ok' }, h || listo) : c.estado === 'cola' && tel ? el('div', { class: 'mk-s' }, 'Queda para otro día') : !tel ? el('div', { class: 'mk-s am' }, 'Falta confirmar su número') : null, c.repo.length ? el('div', { class: 'mk-s am' }, 'Tiene una reposición pendiente') : null),
           listo ? null : b(esp ? 'Ver si contestó' : tel ? 'Escribirle' : 'Buscar número', () => abrir(c.clave), esp || !tel ? 'cl' : ''));
       };
       dibujar = () => {
@@ -294,8 +306,9 @@
         if (foco) { const a = chips.querySelector('[aria-pressed=true]'); if (a) a.focus(); }
         const xs = b1 ? (l ? l.items : []).filter(c => norm(c.nombre).includes(b1)) : delGrupo(g), prox = delGrupo(g).find(turno);
         emp.replaceChildren(...(prox && !b1 ? [b('Empezar por el primero', () => { const p = delGrupo(grupo()).find(turno); if (p) abrir(p.clave); })] : []));
-        const cerr = c => Number(c.estado !== 'esc' && !libre(c)), y = ul.scrollTop;
-        ul.replaceChildren(...(xs.length ? [...xs].sort((a, c) => cerr(a) - cerr(c)).map(fila) : [el('li', { class: 'vacio' }, b1 ? 'Ningún cliente de hoy se llama así.' : 'No queda nadie en este grupo.')])); ul.scrollTop = y;
+        const cola = !b1 && l && ['Dejó de comprar', 'Única compra'].includes(g) ? l.items.filter(x => x.estado === 'cola').length : 0;
+        const cerr = c => Number(c.estado === 'pend' && !libre(c)), y = ul.scrollTop;
+        ul.replaceChildren(...(xs.length ? [...xs].sort((a, c) => cerr(a) - cerr(c)).map(fila) : [el('li', { class: 'vacio' }, b1 ? 'Ningún cliente de hoy se llama así.' : 'No queda nadie en este grupo.')]), ...(cola ? [el('li', { class: 'nota' }, `Van ${TOPE} por día entre los que dejaron de comprar y los que compraron una vez. ${cola === 1 ? 'Queda 1' : `Quedan ${cola}`} para los próximos días; si querés escribirle hoy a uno, buscalo por su nombre.`)] : [])); ul.scrollTop = y;
       };
       q.addEventListener('input', () => { dibujar(); ul.scrollTop = 0; });
       acc.append(emp, q, b('Mensajes', configurar, 'cl'));
