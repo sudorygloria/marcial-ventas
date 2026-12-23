@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Marcial – Seguimiento con un clic
 // @namespace    https://github.com/oscarbiach
-// @version      0.5.0
+// @version      0.5.1
 // @description  Abre el chat de WhatsApp Web con el mensaje escrito y anota el seguimiento en Marcial. El Enter lo da siempre la persona.
 // @updateURL    https://raw.githubusercontent.com/sudorygloria/marcial-ventas/main/marcial-seguimiento.user.js
 // @downloadURL  https://raw.githubusercontent.com/sudorygloria/marcial-ventas/main/marcial-seguimiento.user.js
@@ -268,7 +268,7 @@
       .mk-b:hover{background:#1c3f63}.mk-b:focus-visible{outline:3px solid #5b9ee0;outline-offset:2px}.mk-b.cl{background:#fff;color:#102842;border-color:#c5d0dc;min-width:0}.sv-task:has(.mk-b) .sv-resp{white-space:normal;min-width:0;overflow-wrap:anywhere;line-height:1.25}.mk-s{margin-top:4px;font-size:13px;font-weight:600;color:#1d5a96}.mk-s.am{color:#8a5300}.mk-s.ok{color:#14713f}
       .mk-top{display:flex;gap:10px;flex-wrap:wrap;align-items:center;justify-content:space-between;margin:0 0 18px;padding:16px 20px;border-radius:14px;background:#102842;color:#fff;font-family:inherit}.mk-top b{display:block;font-size:18px}.mk-top span{font-size:14px;color:#c9d8e8}.mk-top .mk-b{background:#fff;color:#102842;border-color:#fff;font-size:15px;padding:11px 18px}.mk-top .mk-b:hover{background:#e4eefb}
       html.mk-on #sc-raiz [data-sc="sg-preparar"]{display:none!important}
-      dialog.mk-h{width:min(860px,96vw);height:min(860px,94vh);max-width:none;max-height:none;border:0;border-radius:16px;padding:0;overflow:hidden;color:#17293d;font:15px/1.45 system-ui;box-shadow:0 16px 60px #10284255}dialog.mk-h[open]{display:flex;flex-direction:column}dialog.mk-h::backdrop{background:#10284266}
+      dialog.mk-h,dialog.mk-d{margin:auto!important}dialog.mk-h{width:min(860px,96vw);height:min(860px,94vh);max-width:none;max-height:none;border:0;border-radius:16px;padding:0;overflow:hidden;color:#17293d;font:15px/1.45 system-ui;box-shadow:0 16px 60px #10284255}dialog.mk-h[open]{display:flex;flex-direction:column}dialog.mk-h::backdrop{background:#10284266}
       .mk-h .cab{display:flex;align-items:center;gap:12px;background:#102842;color:#fff;padding:14px 20px}.mk-h .cab h2{margin:0;font-size:20px;flex:1;color:#fff}.mk-h .cab button{border:0;background:none;color:#fff;font-size:20px;min-width:38px;min-height:38px;border-radius:8px;cursor:pointer}.mk-h .cab button:hover{background:#ffffff22}.mk-h .cab button:focus-visible{outline:3px solid #8ec0f5}
       .mk-h .her{padding:14px 20px 12px;border-bottom:1px solid #e1e8f0;display:grid;gap:12px}.mk-h .fila{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.mk-h input{flex:1;min-width:180px;font:inherit;border:1px solid #c5d0dc;border-radius:9px;padding:8px 12px;background:#fff;color:inherit}.mk-h input:focus-visible,.mk-h .gr:focus-visible{outline:3px solid #5b9ee0;outline-offset:1px}
       .mk-h .gr{font:inherit;font-size:14px;border:1px solid #c5d0dc;background:#fff;color:#17293d;border-radius:99px;padding:6px 13px;cursor:pointer}.mk-h .gr[aria-pressed=true]{background:#102842;color:#fff;border-color:#102842}
