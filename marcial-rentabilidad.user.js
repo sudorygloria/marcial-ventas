@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Marcial – Rentabilidad Dubix
 // @namespace    https://github.com/oscarbiach
-// @version      2.14.0
+// @version      2.15.0
 // @description  Marcial Ventas · Rentabilidad, acuerdos por cliente, sugerencias y controles de venta en Dubix.
 // @match        https://app.dubix.com.ar/*
 // @match        https://oscarbiach.github.io/marcial-pedidos/*
@@ -29521,6 +29521,9 @@ function(module,exports,req){
 Object.defineProperty(exports, "__esModule", { value: true });
 
 }],c={};function req(i){if(!c[i]){c[i]={exports:{}};m[i](c[i],c[i].exports,req)}return c[i].exports}return req(0)}
+// Encabezado azul que comparten las ventanas de la extensión.
+const brandCss='.brand{display:flex;align-items:center;gap:8px;background:radial-gradient(ellipse at top right,#234f80,transparent 54%),linear-gradient(145deg,#102f55,#091f3e);color:#f5faff}.brand span{flex:1;font:750 11px/1.4 system-ui;letter-spacing:1.3px}.brand svg{flex:none}.brand button{background:#ffffff1f;color:#f5faff}.brand button:hover{background:#ffffff33}';
+const brandLogo='<svg aria-hidden="true" width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="#66ebba" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M2 18l7-8 5 4 8-10m-8 0h8v8"/></svg>';
 if(location.hostname==='app.dubix.com.ar') (()=>{
  const bar=document.createElement('div'),s=bar.attachShadow({mode:'open'});
  bar.style.cssText='position:fixed;bottom:20px;left:50%;transform:translateX(-50%);z-index:2147483645;max-width:94vw';
@@ -29547,29 +29550,68 @@ if(location.hostname==='app.dubix.com.ar') (()=>{
   }
   return out;
  }
- const style='<style>@media print{:host{display:none}}*{box-sizing:border-box}main{font:14px system-ui;color:white;background:#102842;padding:10px;border-radius:18px;box-shadow:0 6px 26px #10284244;max-width:93vw;width:max-content}section{max-height:35vh;overflow:auto;padding:6px 10px;max-width:660px}button{border:0;border-radius:12px;padding:10px 14px;font:600 14px system-ui;background:#224668;color:white;cursor:pointer;margin:2px}button:last-child{background:#72f0cf;color:#102842}button:disabled{opacity:.55;cursor:default}p{margin:5px 9px;max-width:540px}</style>';
+ const style='<style>:host{font:13px/1.45 system-ui;color:#153059}@media print{:host{display:none!important}}*{box-sizing:border-box}'+brandCss+
+  'button{border:0;border-radius:9px;padding:9px 13px;font:600 13px system-ui;background:#e7eff8;color:#173b64;cursor:pointer}button:hover{background:#d8e5f3}button:focus-visible{outline:2px solid #1a73c9;outline-offset:2px}button:disabled{opacity:.5;cursor:default}'+
+  '.start{display:flex;align-items:center;gap:9px;padding:11px 18px 11px 14px;border-radius:22px;border:1px solid #ffffff2b;background:linear-gradient(145deg,#1b436f,#091f3e);color:#f5faff;box-shadow:0 10px 28px #081d4155}.start:hover{background:linear-gradient(145deg,#23538a,#0d2a52)}'+
+  'section{width:430px;max-width:94vw;max-height:70vh;display:flex;flex-direction:column;overflow:hidden;background:white;border:1px solid #b9c8d8;border-radius:22px;box-shadow:0 15px 40px #081d4155}.brand{flex:none;padding:10px 14px 10px 16px;min-height:50px}.brand button{padding:7px 11px}'+
+  'main{overflow:auto;min-height:0;padding:13px 16px 6px;scrollbar-width:thin;scrollbar-color:#9db3c9 transparent}.title{font-size:15px;font-weight:700}.sub{color:#385673;font-size:12px;margin-top:2px}.warn{color:#7a4300}'+
+  '.item{display:flex;align-items:center;gap:8px;padding:8px 0;border-top:1px solid #e6edf4}.item:first-child{border:0}.item div{flex:1;min-width:0;overflow-wrap:anywhere}.item button{padding:4px 9px}.list{margin-top:8px}.tag{flex:none;font-size:11px;font-weight:600;background:#fff4dd;color:#7a4300;border-radius:9px;padding:3px 8px}'+
+  '.bar{height:6px;border-radius:9px;background:#e2eaf2;margin:11px 0 8px;overflow:hidden}.bar i{display:block;height:100%;border-radius:9px;background:#18a97c}.chips{display:flex;flex-wrap:wrap;gap:5px;margin-top:6px}.chips span{background:#eef3f8;border-radius:9px;padding:4px 9px;font-size:12px}'+
+  '.acts{flex:none;display:flex;gap:8px;padding:10px 16px 14px}.acts button{flex:1}.acts .go{background:#006957;color:white;flex:1.6}.acts .go:hover{background:#005546}</style>';
+ let step=0,total=0,opened=0;
  function draw(){
-  s.innerHTML=style+'<main></main>';const box=s.querySelector('main');
-  function add(t,fn,disabled=false){const b=document.createElement('button');b.textContent=t;b.disabled=disabled;b.onclick=e=>{if(e.isTrusted)fn()};box.append(b)}
-  function note(t){const p=document.createElement('p');p.textContent=t;box.append(p)}
-  if(!mode){add('Seleccionar para imprimir',()=>{mode=true;draw();tick()});return}
-  if(msg)note(msg);
-  if(review||prepared){
-   const list=document.createElement('section');box.append(list);
-   for(const x of selected.values()){const p=document.createElement('div');p.textContent=x.num+' · '+x.name+(history(x.key)?' · Ya impreso':'');list.append(p)}
+  const old=s.querySelector('main'),scroll=old?old.scrollTop:0;
+  s.innerHTML=style;
+  const el=(parent,tag,text='',cls='')=>{const x=document.createElement(tag);x.textContent=text;x.className=cls;if(tag==='button')x.type='button';parent.append(x);return x};
+  const add=(parent,t,fn,cls='',disabled=false)=>{const b=el(parent,'button',t,cls);b.disabled=disabled;b.onclick=e=>{if(e.isTrusted)fn()};return b};
+  if(!mode){add(s,'Seleccionar para imprimir',()=>{mode=true;draw();tick()},'start').insertAdjacentHTML('afterbegin',brandLogo);return}
+  const box=el(s,'section'),head=el(box,'header','','brand'),body=el(box,'main');
+  box.setAttribute('role','region');box.setAttribute('aria-label','Imprimir comprobantes');
+  head.innerHTML=brandLogo;el(head,'span','IMPRIMIR');
+  const n=selected.size,name=n+(n===1?' comprobante':' comprobantes');
+  const title=(t,sub,cls='')=>{const x=el(body,'div',t,'title');x.setAttribute('role','status');if(sub)el(body,'div',sub,'sub '+cls)};
+  // Se puede quitar un comprobante solo mientras se elige, nunca con el lote armado.
+  const list=edit=>{
+   const wrap=el(body,'div','','list');
+   for(const x of selected.values()){
+    const row=el(wrap,'div','','item'),info=el(row,'div');
+    el(info,'b',x.name);el(info,'div','Factura '+x.type+' · '+x.num+' · '+x.date,'sub');
+    if(history(x.key))el(row,'span','Ya impreso','tag');
+    if(edit)add(row,'×',()=>{selected.delete(x.key);if(!selected.size)review=false;draw();tick()}).setAttribute('aria-label','Quitar '+x.num);
+   }
+  };
+  if(busy){
+   title('Preparando '+step+' de '+total,msg);
+   const fill=el(el(body,'div','','bar'),'i');fill.style.width=Math.round((step-1)*100/Math.max(1,total))+'%';
+   el(body,'div','No toques Dubix hasta que termine.','sub').style.marginBottom='8px';
+   return;
   }
-  if(busy)return;
-  if(prepared){
-   note('Brother · A4 · Color · Todas · 1 copia · 2 páginas por hoja · Ajustar a la hoja');
-   if(!job){add('Cancelé / no salió',reset);add('Confirmar que se imprimieron',()=>{for(const x of selected.values())GM_setValue('mv.print.'+x.key,new Date().toISOString());reset()});return}
-   add('Cancelar',reset);add('Abrir impresión',()=>{
-    const f=job;job=null;msg='¿Salieron todos los comprobantes?';draw();
-    try{f.contentWindow.focus();f.contentWindow.print()}catch{msg='Chrome no pudo abrir la impresión.';job=f;draw()}
-   });return
+  const acts=el(box,'div','','acts');
+  if(prepared&&!job){
+   title(msg,'Si confirmás, quedan marcados como impresos en esta PC.');list(false);
+   add(acts,'No salieron',reset);
+   add(acts,'Sí, salieron todos',()=>{if(Date.now()-opened<1200)return;for(const x of selected.values())GM_setValue('mv.print.'+x.key,new Date().toISOString());reset()},'go');
+  }else if(prepared){
+   add(head,'Cancelar',reset);
+   title(name+(n===1?' listo':' listos'),msg);
+   el(body,'div','Elegí esto en la ventana de impresión:','sub').style.marginTop='10px';
+   const chips=el(body,'div','','chips');
+   for(const t of ['Brother','A4','Color','Todas','1 copia','2 páginas por hoja','Ajustar a la hoja'])el(chips,'span',t);
+   list(false);
+   add(acts,'Abrir impresión',()=>{
+    const f=job;job=null;msg='¿Salieron todos los comprobantes?';opened=Date.now();draw();
+    try{f.contentWindow.focus();f.contentWindow.print();opened=Date.now()}catch{msg='Chrome no pudo abrir la impresión.';job=f;draw()}
+   },'go');
+  }else{
+   add(head,'Cancelar',reset);
+   const again=[...selected.values()].filter(x=>history(x.key)).length;
+   if(!n)title('Marcá los comprobantes','Tildá el casillero al lado de cada fecha. En verde, los que ya se imprimieron en esta PC.');
+   else title(name+(n===1?' elegido':' elegidos'),again?(again===1?'1 ya se imprimió':again+' ya se imprimieron')+' en esta PC.':'Original y duplicado de cada uno.',again?'warn':'');
+   if(review)list(true);
+   if(n)add(acts,review?'Ocultar lista':'Ver lista',()=>{review=!review;draw()});
+   add(acts,n?'Imprimir '+n:'Imprimir',run,'go',!n);
   }
-  add('Cancelar',reset);
-  if(selected.size)add(review?'Ocultar lista':'Ver selección',()=>{review=!review;draw()});
-  add('Imprimir '+selected.size+' seleccionados',run,!selected.size);
+  body.scrollTop=scroll;
  }
  let frame,url;
  function reset(){mode=busy=prepared=review=false;job=null;msg='';selected.clear();frame?.remove();if(url)URL.revokeObjectURL(url);draw();tick()}
@@ -29581,7 +29623,7 @@ if(location.hostname==='app.dubix.com.ar') (()=>{
    let t=tags.get(a);
    if(!t||!t.isConnected||t.dataset.key!==x.key){
     t?.remove();t=document.createElement('span');tags.set(a,t);t.dataset.key=x.key;
-    t.style.cssText='display:inline-flex;vertical-align:middle;margin-right:4px';
+    t.style.cssText='display:inline-flex;vertical-align:middle;margin-right:6px;border-radius:6px;padding:2px';
     t.attachShadow({mode:'open'}).innerHTML='<input type="checkbox" style="width:18px;height:18px;cursor:pointer;accent-color:#007863">';
     for(const k of ['pointerdown','mousedown','mouseup','dblclick','keydown','keyup'])t.addEventListener(k,e=>e.stopPropagation());
     t.onclick=e=>{e.stopPropagation();if(!e.isTrusted||busy||prepared||!mode)return;
@@ -29628,7 +29670,7 @@ if(location.hostname==='app.dubix.com.ar') (()=>{
   try{
    const lib=marcialPDF(),pdf=await lib.PDFDocument.create();
    for(const x of batch){
-    current=x;msg='Preparando '+(batch.indexOf(x)+1)+' de '+batch.length+' · '+x.num;draw();
+    current=x;step=batch.indexOf(x)+1;total=batch.length;msg=x.name+' · '+x.num;draw();
     await collect(x,pdf,lib);
    }
    const bytes=await pdf.save();
@@ -29636,7 +29678,7 @@ if(location.hostname==='app.dubix.com.ar') (()=>{
    frame.style.cssText='position:fixed;left:-2000px;top:0;width:800px;height:900px';
    frame.src=url;let ready=false;frame.onload=()=>ready=true;document.body.append(frame);
    await until(()=>ready,'No se cargó la impresión');await wait(500);
-   job=frame;prepared=true;msg=batch.length+' comprobante(s) · '+pdf.getPageCount()+' páginas · Original y duplicado';
+   job=frame;prepared=true;msg=pdf.getPageCount()+' páginas · Original y duplicado';
   }catch(e){alert('No se imprimió el lote. '+(current?.num||'')+' · '+e.message);reset();return}
   busy=false;draw();
  }
@@ -30410,8 +30452,6 @@ function openLinks(){
 }
 GM_registerMenuCommand('Mis vínculos',openLinks);
 
-const brandCss='.brand{display:flex;align-items:center;gap:8px;background:radial-gradient(ellipse at top right,#234f80,transparent 54%),linear-gradient(145deg,#102f55,#091f3e);color:#f5faff}.brand span{flex:1;font:750 11px/1.4 system-ui;letter-spacing:1.3px}.brand svg{flex:none}.brand button{background:#ffffff1f;color:#f5faff}.brand button:hover{background:#ffffff33}';
-const brandLogo='<svg aria-hidden="true" width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="#66ebba" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M2 18l7-8 5 4 8-10m-8 0h8v8"/></svg>';
 async function transfer(task){
  if(documentKind()==='purchase'||adding||transferring)return;
  transferring=true;
