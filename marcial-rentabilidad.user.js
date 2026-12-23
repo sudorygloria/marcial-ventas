@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Marcial – Rentabilidad Dubix
 // @namespace    https://github.com/oscarbiach
-// @version      2.17.1
+// @version      2.17.2
 // @description  Marcial Ventas · Rentabilidad, acuerdos por cliente, sugerencias y controles de venta en Dubix.
 // @match        https://app.dubix.com.ar/*
 // @match        https://oscarbiach.github.io/marcial-pedidos/*
@@ -144,10 +144,14 @@ const equivalences=new Map([
  ['Salsa Cheddar 3kg - Armando','PROD-513','PROD-513',/SALSA CHEDDAR 3 ?KG/]
 ].map(([name,code,query,pattern])=>[MarcialCore.norm(name),{code,query,pattern}]));
 function knownItem(line){return equivalences.get(MarcialCore.norm(line.name))}
-function packUnits(rule){return ({'PROD-468':48,'PROD-473':28,'PROD-477':6,'PROD-432':4,'PROD-433':4,'PROD-434':4,'PROD-435':4,'PROD-436':4,'PROD-437':4,'PROD-438':4,'PROD-478':2})[rule?.code]||0}
+function packUnits(rule){return ({'PROD-468':48,'PROD-473':28,'PROD-477':6,'PROD-432':4,'PROD-433':4,'PROD-434':4,'PROD-435':4,'PROD-436':4,'PROD-437':4,'PROD-438':4,'PROD-439':1,'PROD-441':1,'PROD-442':1,'PROD-478':2})[rule?.code]||0}
 // Envases por caja según el nombre de Dubix: "48U X CAJA", "SACHET 2 U" o "4X2900CC".
 function packFromName(name){
- const t=MarcialCore.norm(name),m=t.match(/(\d+)\s*(?:U(?:NIDADES)?(?:\s*X\s*CAJA)?|X\s*CAJA)\)?$/)||t.match(/(?:^|\s)(\d+)\s*X\s*\d+(?:[.,]\d+)?\s*(?:CC|ML|GRS?|G|KG)\b/);
+ const t=MarcialCore.norm(name);
+ // Sobres ("192X8CC"): Dubix vende la caja entera como una unidad.
+ const tiny=t.match(/(?:^|\s)\d+\s*X\s*(\d+(?:[.,]\d+)?)\s*(?:CC|ML|GRS?|G)\b/);
+ if(tiny&&Number(tiny[1].replace(',','.'))<50)return 1;
+ const m=t.match(/(\d+)\s*(?:U(?:NIDADES)?(?:\s*X\s*CAJA)?|X\s*CAJA)\)?$/)||t.match(/(?:^|\s)(\d+)\s*X\s*\d+(?:[.,]\d+)?\s*(?:CC|ML|GRS?|G|KG)\b/);
  return m?Number(m[1]):0;
 }
 // Kilos de un envase de aderezo. Solo aderezos: su contenido es fijo, no pasan por la balanza.
