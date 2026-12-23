@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Marcial – Rentabilidad Dubix
 // @namespace    https://github.com/oscarbiach
-// @version      2.15.0
+// @version      2.16.0
 // @description  Marcial Ventas · Rentabilidad, acuerdos por cliente, sugerencias y controles de venta en Dubix.
 // @match        https://app.dubix.com.ar/*
 // @match        https://oscarbiach.github.io/marcial-pedidos/*
@@ -29724,11 +29724,33 @@ async function loadCosts(force){
   if(GM_getValue(SHEET,'')!==sheet)throw Error('Cambió la planilla. Actualizá nuevamente.');
   MarcialCore.addUncodedCosts(catalog,terms);
   const result={catalog,terms,clientLinks,catalogVersion:7,syncedAt:Date.now(),source:'Google Sheets',syncError:''};
-  GM_setValue(CACHE,result);return {...result,basis:'gross',threshold:10};
+  GM_setValue(CACHE,result);logCosts(catalog,result.syncedAt);return {...result,basis:'gross',threshold:10};
  }catch(e){return {...cache,syncError:String(e.message||e)}}finally{running=null}})();return running;
 }
 
-(()=>{'use strict';const C=MarcialCore;let settings={basis:'gross',threshold:10,catalog:{},syncedAt:0},host,shadow,collapsed=false,last='',lastSync=0,pos=null;const ars=n=>Number.isFinite(n)?new Intl.NumberFormat('es-AR',{style:'currency',currency:'ARS',minimumFractionDigits:2,maximumFractionDigits:2}).format(n):'—';const pct=n=>Number.isFinite(n)?n.toLocaleString('es-AR',{minimumFractionDigits:1,maximumFractionDigits:1})+'%':'—';
+// Margen mínimo sobre el precio de venta: uno general y, si hace falta, otro por rubro de la planilla.
+const readMargin=()=>{const m=GM_getValue('marcial.margin',null);return {general:Number.isFinite(m?.general)?m.general:10,groups:m?.groups||{}}};
+// Costos que tuvo cada producto en esta PC. Un tramo vale solo entre la primera y la última vez que se leyó.
+const COSTLOG='marcial.costlog.v1';
+function logCosts(catalog,at){
+ const sheet=GM_getValue(SHEET,''),old=GM_getValue(COSTLOG,null),log=old?.sheet===sheet?old:{sheet,last:at,items:{}};
+ for(const p of Object.values(catalog)){
+  if(p.ambiguous||!(p.gross>0))continue;
+  const list=log.items[p.code]=log.items[p.code]||[],now=list[list.length-1];
+  if(now&&!now.to&&now.cost===p.gross)continue;
+  if(now&&!now.to)now.to=log.last;
+  list.push({cost:p.gross,from:at});if(list.length>8)list.shift();
+ }
+ for(const [code,list] of Object.entries(log.items)){const now=list[list.length-1];if(!now.to&&!(catalog[code]?.gross>0))now.to=log.last}
+ log.last=at;GM_setValue(COSTLOG,log);
+}
+function costAt(code,time){
+ const log=GM_getValue(COSTLOG,null);
+ if(log?.sheet!==GM_getValue(SHEET,''))return null;
+ return log.items[code]?.find(x=>x.from<=time&&time<=(x.to||log.last))?.cost??null;
+}
+
+(()=>{'use strict';const C=MarcialCore;let margin=readMargin();const minFor=code=>margin.groups[settings.catalog?.[code]?.group]??margin.general;let settings={basis:'gross',threshold:10,catalog:{},syncedAt:0},host,shadow,collapsed=false,last='',lastSync=0,pos=null;const ars=n=>Number.isFinite(n)?new Intl.NumberFormat('es-AR',{style:'currency',currency:'ARS',minimumFractionDigits:2,maximumFractionDigits:2}).format(n):'—';const pct=n=>Number.isFinite(n)?n.toLocaleString('es-AR',{minimumFractionDigits:1,maximumFractionDigits:1})+'%':'—';
 const money=/\$\s*[-\d.,]+/g,qtyRe=/^\s*([-\d.,]+)\s*\[[^\]]+\]\s*$/;const visible=e=>e?.getClientRects().length&&getComputedStyle(e).visibility!=='hidden';
 function parts(e){const list=[];const walker=document.createTreeWalker(e,NodeFilter.SHOW_TEXT|NodeFilter.SHOW_ELEMENT,{acceptNode(n){if(n.nodeType===1){if(n.matches('script,style,[aria-hidden=true],button,svg'))return NodeFilter.FILTER_REJECT;if(n.matches('input,select'))return NodeFilter.FILTER_ACCEPT;return NodeFilter.FILTER_SKIP}return n.textContent.trim()?NodeFilter.FILTER_ACCEPT:NodeFilter.FILTER_SKIP}});let n;while(n=walker.nextNode()){let t=n.nodeType===1?n.value:n.textContent;for(const s of String(t??'').split(/\n/)){if(s.trim())list.push(s.trim())}}return list}
 function parseTextRow(text,code){
@@ -29897,7 +29919,7 @@ function showBadges(items,usable){
   }
   b.onclick=e=>{e.preventDefault();e.stopPropagation();selected=items.indexOf(item);collapsed=false;render();shadow.querySelector('#body').scrollTop=0};
   const known=usable&&Number.isFinite(item.profit)&&Number.isFinite(item.margin);
-  const tone=known?C.status(item.profit,item.margin,settings.threshold):'unknown';
+  const tone=known?C.status(item.profit,item.margin,minFor(item.code)-0.005):'unknown';
   const palette={green:['#166534','#dcfce7'],orange:['#9a3412','#ffedd5'],red:['#991b1b','#fee2e2'],unknown:['#475569','#e2e8f0']};
   const [fg,bg]=palette[tone];
 
@@ -29970,12 +29992,78 @@ fitWindow=windowControls(head);head.addEventListener('pointerdown',e=>{if(e.targ
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 
 const prefs=GM_getValue('marcial.options',{deals:true,tips:true,checks:true});
+const customerInput=()=>[...document.querySelectorAll('input[placeholder*="Razón social" i],input[aria-label="Cliente" i],input[placeholder*="documento/CUIT" i]')].find(visible);
 function customer(){
- const input=[...document.querySelectorAll('input[placeholder*="Razón social" i],input[aria-label="Cliente" i],input[placeholder*="documento/CUIT" i]')].find(visible);
+ const input=customerInput();
  const name=C.norm(input?.value).replace(/\s*\[(?:CUIT|CUIL|DNI|CDI|DOC)[^\]]*\]\s*$/,'').trim();
  return !name||name.includes('CONSUMIDOR FINAL')||input===document.activeElement?'':name;
 }
 let adding=false,transferring=false,feedback=null;
+// Últimos precios cobrados. Se aprenden al ver una factura ya emitida y quedan solo en este navegador.
+function issuedSale(){
+ const t=document.body.innerText,n=t.match(/(?:^|\n)\s*Factura\s+(\d{5}-\d{8})\s*(?:\n|$)/),g=t.match(/Generado el (\d{2})\/(\d{2})\/(\d{4}) a las (\d{1,2}):(\d{2})/);
+ if(!n||!g)return null;
+ return {num:(t.match(/\n\s*Factura ([ABCM])\s*\n/)?.[1]||'')+n[1],at:new Date(+g[3],g[2]-1,+g[1],+g[4],+g[5]).getTime()};
+}
+const pricesKey=()=>customer()?'marcial.prices.v1.'+C.norm(customerInput()?.value):'';
+function unitPrices(order){
+ const sum=new Map();
+ for(const x of order.rows){const v=sum.get(x.code)||{qty:0,total:0};v.qty+=x.qty;v.total+=x.gross*(1-order.ratio);sum.set(x.code,v)}
+ return new Map([...sum].map(([code,v])=>[code,v.total/v.qty]));
+}
+let learned='';
+function learnPrices(order,issued){
+ const id=pricesKey();
+ if(!id||order.issues.length||!order.rows.length||learned===id+issued.num)return;
+ const all=GM_getValue(id,{});let changed=false;
+ for(const [code,unit] of unitPrices(order)){
+  if(!(unit>0)||all[code]?.some(x=>x.num===issued.num))continue;
+  all[code]=[...(all[code]||[]),{num:issued.num,at:issued.at,unit}].sort((a,b)=>b.at-a.at).slice(0,3);changed=true;
+ }
+ if(changed)GM_setValue(id,all);
+ learned=id+issued.num;
+}
+function lastPrices(order){
+ const id=pricesKey(),all=id?GM_getValue(id,{}):{},out=[];
+ if(order.issues.length)return out;
+ for(const [code,unit] of unitPrices(order)){
+  const last=all[code]?.[0];if(!last)continue;
+  const cost=settings.catalog?.[code]?.gross,before=costAt(code,last.at);
+  out.push({code,name:order.rows.find(x=>x.code===code).name,unit,last,change:unit/last.unit-1,rise:cost>0&&before>0?cost/before-1:null});
+ }
+ return out;
+}
+const day=t=>new Date(t).toLocaleDateString('es-AR',{day:'2-digit',month:'2-digit',year:'2-digit'});
+const shortPct=n=>n.toLocaleString('es-AR',{maximumFractionDigits:1})+'%';
+// Precio Unit. de Dubix (sin IVA, antes de bonificar) desde el que el renglón llega al margen mínimo.
+function minimumPrice(i,min,ratio){
+ const keep=(1-ratio)*(1-(i.bonus||0)/100)*(1+i.vat/100)*(1-min/100);
+ return keep>0&&i.qty>0?Math.ceil(i.cost/i.qty/keep*100-1e-6)/100:null;
+}
+let priceOk=new Set();
+function priceNotices(order,result,last,usable){
+ const list=[],id=pricesKey();
+ if(usable&&!order.issues.length){
+  const low=result.items.filter(i=>i.profit>=0&&Number.isFinite(i.margin)&&i.margin<minFor(i.code)-0.005).map(i=>{
+   const min=minFor(i.code),price=minimumPrice(i,min,order.ratio);
+   return {code:i.code,name:i.name,text:privateView?'Está debajo del margen mínimo.':'Deja '+shortPct(Math.floor(i.margin*10+1e-6)/10)+' y el mínimo es '+shortPct(min)+'.'+(price?' Lo cumple con Precio Unit. desde '+ars(price)+', sin IVA.':'')};
+  });
+  if(low.length>2)list.push({name:low.length+' productos bajo el margen mínimo',text:'',key:'',list:low.map(x=>x.name+' · '+x.text)});
+  else list.push(...low.map(x=>({...x,key:''})));
+ }
+ for(const x of last){
+  const deal=!order.ratio&&agreed({...order.rows.find(r=>r.code===x.code)},customer(),settings.terms,settings.catalog).done;
+  const cheaper=x.change<-0.01&&!deal,rise=usable&&x.rise>0.01&&x.change<0.005;
+  if(!cheaper&&!rise)continue;
+  const key='P|'+id+'|'+x.code+'|'+x.unit.toFixed(2)+'|'+x.last.num+'|'+(rise?x.rise.toFixed(3):'');
+  if(priceOk.has(key))continue;
+  const text=privateView?'Revisá el precio contra la última venta.':
+   [cheaper?'Ahora '+ars(x.unit)+'. La última vez, '+ars(x.last.unit)+' ('+day(x.last.at)+').':'',
+    rise?'El costo subió '+shortPct(x.rise*100)+' desde '+(cheaper?'entonces':'la última venta ('+day(x.last.at)+')')+(cheaper?'.':' y el precio sigue igual.'):''].filter(Boolean).join(' '),same=list.find(y=>y.code===x.code);
+  if(same)same.text+=' '+text;else list.push({name:x.name,key,text});
+ }
+ return list;
+}
 const saleKey=o=>JSON.stringify(o.rows.map(r=>[r.code,r.qty,r.gross,r.bonus]));
 const productInput=()=>{
  const fields=[...document.querySelectorAll('input')].filter(e=>visible(e)&&!e.readOnly&&!e.disabled&&
@@ -30234,12 +30322,17 @@ const eye=shadow.querySelector('#eye'),min=shadow.querySelector('#min');
 eye.title=privateView?'Mostrar importes':'Ocultar importes';eye.setAttribute('aria-pressed',String(privateView));shadow.querySelector('#slash').style.display=privateView?'':'none';
 min.textContent=collapsed?'+':'−';min.title=collapsed?'Expandir':'Minimizar';
 const panel=privateView?{}:assistant(order,result,!stale&&!settings.syncError);
-const tone=i=>C.status(i.profit,i.margin,settings.threshold),cls=valid?tone(result):'unknown';
+const goal=result.revenue>0?result.items.reduce((s,i)=>s+(Number.isFinite(i.cost)?i.revenue*minFor(i.code):0),0)/result.revenue:margin.general;
+const tone=i=>C.status(i.profit,i.margin,i===result?goal-0.005:minFor(i.code)-0.005),cls=valid?tone(result):'unknown';
+const issued=issuedSale();if(issued)learnPrices(order,issued);
+const sold=issued?[]:lastPrices(order);
 const row=(label,v,c='')=>'<div class="row"><span>'+esc(label)+'</span><span class="amount '+c+'">'+esc(v)+'</span></div>';
-const it=result.items[selected],low=usable&&prefs.checks?result.items.filter(i=>i.profit>=0&&Number.isFinite(i.margin)&&i.margin<10):[];
+const it=result.items[selected],itSold=it&&sold.find(x=>x.code===it.code);
+if(!order.rows.length)priceOk.clear();
 if(watch){watch.gone=0;if(!watch.loading&&!order.rows.length&&!customer())watch=null}
 let check='';
 if(watch?.loading)check='<div class="check"><b class="orange">● Cargando el pedido…</b></div>';
+else if(issued)check='<div class="check"><div class="small">Factura emitida</div>'+(learned===pricesKey()+issued.num&&learned?'Precios guardados para comparar en la próxima venta.':'Para guardar precios hace falta un cliente identificado y todos los renglones reconocidos.')+'</div>';
 else if(order.rows.length||watch){
  const items=reviewItems(order,result,watch,saleFields(),customer()),uncosted=result.items.filter(i=>!Number.isFinite(i.cost)).map(i=>i.code.replace(/^@.*/,'Sin código')+' · '+i.name+(privateView?'':' · '+ars(i.gross*(1-order.ratio))));
  if(usable)for(const i of result.items)if(i.profit<0)items.red.push({name:i.name,text:'Se vende por debajo del costo.',key:''});
@@ -30247,29 +30340,29 @@ else if(order.rows.length||watch){
   const age=Math.floor((Date.now()-settings.syncedAt)/60000);
   items.yellow.push({name:'Costos sin actualizar',text:(settings.syncedAt?'Son de hace '+(age<60?age+' min':age<1440?Math.floor(age/60)+' h':Math.floor(age/1440)+' días')+'. ':'Todavía no se leyó la planilla. ')+'No muestro la ganancia para no confundirte. '+(settings.syncError?String(settings.syncError).replace(/^Error:\s*/,''):'Tocá Actualizar.'),key:''});
  }
- if(uncosted.length&&!stale)items.yellow.push({name:uncosted.length===1?'1 producto sin costo':uncosted.length+' productos sin costo',text:(uncosted.length===1?'No entra':'No entran')+' en la ganancia mostrada.',key:'',uncosted:true});
+ if(prefs.checks)items.yellow.push(...priceNotices(order,result,sold,usable));
+ if(uncosted.length&&!stale)items.yellow.push({name:uncosted.length===1?'1 producto sin costo':uncosted.length+' productos sin costo',text:(uncosted.length===1?'No entra':'No entran')+' en la ganancia mostrada.',key:'',list:uncosted});
  if(panel.alerts?.length)items.yellow.push({name:'Control de errores',text:panel.alerts.length===1?'Hay 1 aviso más abajo.':'Hay '+panel.alerts.length+' avisos más abajo.',key:''});
- check=reviewHtml(items,uncosted,collapsed);
+ check=reviewHtml(items,collapsed);
 }
 let html=privateView?'<div class="small">Modo privado · Importes ocultos</div>':'<div class="small">'+(partial?'<b class="orange">Ganancia parcial · '+result.known+'/'+order.rows.length+' renglones</b>':'Ganancia bruta · con IVA')+'</div><div class="value"><span class="big">'+(valid?ars(result.profit):'—')+'</span><span class="pill '+cls+'">'+(valid?pct(result.margin):'—')+'</span></div>';
 html+=check;
 if(!privateView&&!collapsed){
- if(valid&&!partial)html+='<div class="track '+cls+'"><i style="width:'+Math.min(100,Math.max(0,result.margin*10))+'%"></i></div>'+row('Objetivo 10%',result.profit<0?'Pérdida':result.margin>=10?'Alcanzado':'Revisar',cls);
+ if(valid&&!partial)html+='<div class="track '+cls+'"><i style="width:'+Math.min(100,Math.max(0,goal>0?result.margin*100/goal:100))+'%"></i></div>'+row('Mínimo '+shortPct(goal),result.profit<0?'Pérdida':cls==='green'?'Alcanzado':'Revisar',cls);
  if(it&&usable&&!Number.isFinite(it.cost))html+='<div class="focus"><button id="closeLine" aria-label="Cerrar detalle">×</button><b>'+esc(it.name)+'</b><div>Falta el costo con IVA de '+esc(it.code)+' en la columna I. Actualizá tras completar la planilla.</div></div>';
- else if(it&&usable)html+='<div class="focus"><button id="closeLine" aria-label="Cerrar detalle">×</button><b>'+esc(it.name)+'</b>'+row('Costo',ars(it.cost))+row('Ganancia',ars(it.profit),tone(it))+row('Venta mínima al 10%¹',ars(Math.ceil(it.cost*100/.9)/100))+'<div class="small">¹ Total del renglón después de descuentos</div></div>';
+ else if(it&&usable)html+='<div class="focus"><button id="closeLine" aria-label="Cerrar detalle">×</button><b>'+esc(it.name)+'</b>'+row('Costo',ars(it.cost))+row('Ganancia',ars(it.profit),tone(it))+row('Precio Unit. mínimo ('+shortPct(minFor(it.code))+')¹',ars(minimumPrice(it,minFor(it.code),order.ratio)))+(itSold?row('Última vez ('+day(itSold.last.at)+')²',ars(itSold.last.unit))+row('Ahora²',ars(itSold.unit)):'')+'<div class="small">¹ Sin IVA, como se escribe en Dubix'+(itSold?'<br>² Por unidad de Dubix, con IVA y descuentos':'')+'</div></div>';
  if(!order.rows.length)html+='Agregá productos para calcular.';
- if(low.length)html+='<div class="risk">Margen menor al 10% · '+low.map(i=>esc(i.name)).join(', ')+'</div>';
- html+='<details><summary>Ver detalles · '+result.known+'/'+order.rows.length+' con costo</summary>'+row(partial?'Venta con costo conocido':'Venta de mercadería',valid?ars(result.revenue):'—')+row(partial?'Costo parcial':'Costo de mercadería',valid?ars(result.cost):'—')+result.items.map(i=>row(i.name,usable?ars(i.profit):'—',usable?tone(i):'unknown')).join('')+'</details>'+panel.html+
+ html+='<details><summary>Ver detalles · '+result.known+'/'+order.rows.length+' con costo</summary>'+row(partial?'Venta con costo conocido':'Venta de mercadería',valid?ars(result.revenue):'—')+row(partial?'Costo parcial':'Costo de mercadería',valid?ars(result.cost):'—')+result.items.map(i=>row(i.name,usable?ars(i.profit):'—',usable?tone(i):'unknown')).join('')+'</details>'+(sold.length?'<details><summary>Últimos precios a este cliente · '+sold.length+'</summary>'+sold.map(x=>'<div class="row"><span>'+esc(x.name)+'<br><span class="small">'+day(x.last.at)+' · '+ars(x.last.unit)+'</span></span><span class="amount '+(x.change<-0.01?'orange':'')+'">'+ars(x.unit)+'<br><span class="small">'+(Math.abs(x.change)<0.0005?'igual':(x.change>0?'+':'−')+shortPct(Math.abs(x.change)*100))+'</span></span></div>').join('')+'<div class="small">Por unidad de Dubix, con IVA y descuentos</div></details>':'')+panel.html+
  '<div class="foot"><span class="small"><b class="'+(stale||settings.syncError?'orange':'green')+'">●</b> '+(settings.syncedAt?new Date(settings.syncedAt).toLocaleTimeString('es-AR',{hour:'2-digit',minute:'2-digit'}):'Sin sincronizar')+' · Sheets</span><button id="links">Vínculos</button><button id="config">Configurar</button><button id="sync">Actualizar</button></div>';
 }
-if(last!==html){const body=shadow.querySelector('#body'),open=[...body.querySelectorAll('details')].map(d=>d.open),scroll=body.scrollTop;body.innerHTML=html;body.querySelectorAll('details').forEach((d,i)=>d.open=!!open[i]);body.scrollTop=scroll;
+if(last!==html){const body=shadow.querySelector('#body'),title=d=>(d.closest('.todo')?.querySelector('b')?.textContent||'')+d.querySelector('summary')?.textContent.replace(/[\d/]+/g,''),open=new Set([...body.querySelectorAll('details')].filter(d=>d.open).map(title)),scroll=body.scrollTop;body.innerHTML=html;body.querySelectorAll('details').forEach(d=>d.open=open.has(title(d)));body.scrollTop=scroll;
 const close=body.querySelector('#closeLine');if(close)close.onclick=()=>{selected=-1;render()};
 if(body.querySelector('#sync')){
  for(const el of body.querySelectorAll('[data-pref]'))el.onchange=()=>{prefs[el.dataset.pref]=el.checked;GM_setValue('marcial.options',prefs);render()};
  
  shadow.querySelector('#links').onclick=e=>{if(e.isTrusted)openLinks()};
- shadow.querySelector('#sync').onclick=()=>sync(true);shadow.querySelector('#config').onclick=()=>{if(setSheet()){settings={...settings,catalog:{},syncedAt:0,syncError:''};sync(true)}};}last=html;fitWindow()}
- for(const b of shadow.querySelectorAll('[data-ok]'))b.onclick=e=>{if(!e.isTrusted||!watch)return;e.stopPropagation();watch.ok.add(b.dataset.ok);render()};
+ shadow.querySelector('#sync').onclick=()=>sync(true);shadow.querySelector('#config').onclick=e=>{if(e.isTrusted)openConfig()};}last=html;fitWindow()}
+ for(const b of shadow.querySelectorAll('[data-ok]'))b.onclick=e=>{if(!e.isTrusted)return;e.stopPropagation();if(b.dataset.ok.startsWith('P|'))priceOk.add(b.dataset.ok);else watch?.ok.add(b.dataset.ok);render()};
  for(const b of shadow.querySelectorAll('[data-tip]'))b.onclick=e=>{
   e.stopPropagation();e.preventDefault();
   if(!e.isTrusted||b.disabled)return;
@@ -30357,15 +30450,49 @@ function reviewItems(order,result,watch,fields,client){
  }
  return {red,yellow};
 }
-function reviewHtml(items,uncosted,short){
+function reviewHtml(items,short){
  const {red,yellow}=items,cls=red.length?'red':yellow.length?'orange':'green';
  const title=red.length?(red.length===1?'Falta corregir 1 cosa':'Falta corregir '+red.length+' cosas'):yellow.length?(yellow.length===1?'1 cosa para revisar':yellow.length+' cosas para revisar'):'Sin pendientes a la vista';
  if(short)return '<div class="check"><b class="'+cls+'">● '+title+'</b></div>';
- const line=(x,c)=>'<div class="todo"><i class="'+c+'">●</i><div>'+(x.name?'<b>'+esc(x.name)+'</b><br>':'')+esc(x.text)+
-  (x.uncosted?'<details><summary>Ver cuáles</summary>'+uncosted.map(esc).join('<br>')+'</details>':'')+'</div>'+
+ const line=(x,c)=>'<div class="todo"><i class="'+c+'">●</i><div>'+(x.name?'<b>'+esc(x.name)+'</b>'+(x.text?'<br>':''):'')+esc(x.text)+
+  (x.list?'<details><summary>Ver cuáles</summary>'+x.list.map(esc).join('<br>')+'</details>':'')+'</div>'+
   (x.key?'<button type="button" data-ok="'+esc(x.key)+'" title="Ya lo revisé" aria-label="Ya revisé '+esc(x.name)+'">✓</button>':'')+'</div>';
  return '<div class="check"><div class="small">Antes de emitir</div><b class="'+cls+'">'+title+'</b>'+red.map(x=>line(x,'red')).join('')+yellow.map(x=>line(x,'orange')).join('')+
   (cls==='green'?'<div class="small">Mirá igual precios y cantidades.</div>':'')+'</div>';
+}
+
+// Margen mínimo y planilla de costos.
+let configBox;
+function openConfig(){
+ if(configBox?.isConnected){configBox.remove();configBox=null;return}
+ const box=configBox=document.createElement('div');
+ box.style.cssText='position:fixed;inset:0;z-index:2147483646;background:#0b1f3a66;display:flex;align-items:center;justify-content:center;padding:16px';
+ const root=box.attachShadow({mode:'open'}),count=new Map(),m=readMargin();
+ for(const p of Object.values(settings.catalog||{}))if(p.group&&!p.ambiguous)count.set(p.group,(count.get(p.group)||0)+1);
+ for(const g of Object.keys(m.groups))if(!count.has(g))count.set(g,0);
+ const groups=[...count].sort((a,b)=>a[0].localeCompare(b[0],'es')),show=n=>n===undefined?'':String(n).replace('.',',');
+ root.innerHTML='<style>:host{font:14px/1.45 system-ui;color:#153059}@media print{:host{display:none!important}}*{box-sizing:border-box}'+brandCss+'form{background:white;border-radius:22px;overflow:hidden;box-shadow:0 15px 40px #081d4155;width:440px;max-width:94vw;max-height:84vh;display:flex;flex-direction:column}.brand{flex:none;padding:10px 14px 10px 16px}.brand span{flex:1}main{overflow:auto;min-height:0;padding:14px 18px}label{display:flex;align-items:center;gap:10px;padding:6px 0}label span{flex:1;min-width:0;overflow-wrap:anywhere}label.main{font-weight:700;font-size:15px}input{width:74px;padding:7px 9px;border:1px solid #b6c6d8;border-radius:8px;font:14px system-ui;color:#102f55;background:white;text-align:right}small{display:block;color:#385673;font-size:12px}details{border-top:1px solid #e6edf4;margin-top:10px;padding-top:10px}summary{cursor:pointer;font-weight:600}.sheet{display:flex;align-items:center;gap:10px;border-top:1px solid #e6edf4;margin-top:10px;padding-top:12px}.sheet div{flex:1}button{cursor:pointer;border:0;border-radius:9px;padding:9px 13px;font:600 13px system-ui;background:#e7eff8;color:#173b64}button:focus-visible,input:focus-visible{outline:2px solid #1a73c9;outline-offset:1px}footer{flex:none;padding:10px 18px 14px}footer button{width:100%;background:#006957;color:white}#error{color:#9b1c1c;font-size:13px}#error:not(:empty){margin-bottom:8px}</style>'+
+ '<form novalidate role="dialog" aria-modal="true" aria-label="Configurar"><header class="brand">'+brandLogo+'<span>CONFIGURAR</span><button type="button" id="close">Cerrar</button></header><main><label class="main"><span>Margen mínimo</span><input id="general" inputmode="decimal" value="'+show(m.general)+'"> %</label><small>Ganancia sobre el precio de venta, con IVA y descuentos. Con 20%, de cada $100 que cobrás te quedan $20. Se guarda en esta PC.</small>'+
+ (groups.length?'<details'+(Object.keys(m.groups).length?' open':'')+'><summary>Distinto por rubro</summary><small>Vacío usa el margen general.</small>'+groups.map(([g,n],i)=>'<label><span>'+esc(g)+'<small>'+n+(n===1?' producto':' productos')+'</small></span><input inputmode="decimal" data-g="'+i+'" aria-label="Margen de '+esc(g)+'" value="'+show(m.groups[g])+'"> %</label>').join('')+'</details>':'')+
+ '<div class="sheet"><div><b>Planilla de costos</b><small>'+(GM_getValue(SHEET,'')?'Conectada':'Sin configurar')+'</small></div><button type="button" id="sheet">Cambiar</button></div></main><footer><div id="error" role="alert"></div><button>Guardar</button></footer></form>';
+ const close=()=>{document.removeEventListener('keydown',onKey,true);box.remove();if(configBox===box)configBox=null};
+ const onKey=e=>{if(e.key==='Escape'){e.stopPropagation();e.preventDefault();close()}};
+ document.addEventListener('keydown',onKey,true);
+ for(const type of ['pointerdown','mousedown','mouseup','click','keydown','keyup','input','change','focusin'])box.addEventListener(type,e=>e.stopPropagation());
+ root.querySelector('#close').onclick=close;
+ root.querySelector('#sheet').onclick=()=>{if(setSheet()){close();settings={...settings,catalog:{},syncedAt:0,syncError:''};sync(true)}};
+ root.querySelector('form').onsubmit=e=>{
+  e.preventDefault();
+  const next={general:null,groups:{}};
+  for(const f of root.querySelectorAll('main input')){
+   const t=f.value.trim(),n=/^\d{1,2}(?:[.,]\d{1,2})?$/.test(t)?Number(t.replace(',','.')):NaN;
+   if(!t&&f.dataset.g)continue;
+   if(!(n>=0&&n<=90)){root.querySelector('#error').textContent='Poné un número entre 0 y 90.';f.focus();return}
+   if(f.dataset.g)next.groups[groups[f.dataset.g][0]]=n;else next.general=n;
+  }
+  GM_setValue('marcial.margin',next);margin=next;close();render();
+ };
+ document.body.append(box);root.querySelector('#general').focus();root.querySelector('#general').select();
 }
 
 // Lista de vínculos guardados en este navegador. No modifica el comprobante abierto.
