@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Marcial – Rentabilidad Dubix
 // @namespace    https://github.com/oscarbiach
-// @version      2.18.0
+// @version      2.18.1
 // @description  Marcial Ventas · Rentabilidad, acuerdos por cliente, sugerencias y controles de venta en Dubix.
 // @match        https://app.dubix.com.ar/*
 // @match        https://oscarbiach.github.io/marcial-pedidos/*
@@ -764,7 +764,8 @@ function pickupTask(ctx){
    qty=num(m[3]);unit=m[4]==='kg'?'kg':'unidad';
   }
   if(knownItem({name})?.code==='PROD-493'&&unit!=='kg')return dispatch({name,note,qty,unit,review:true});
-  return dispatch({name,note,qty,unit,requested:unit==='kg',expectedUnits:m[3]&&/^cajas?$/.test(unit)?num(m[3]):undefined});
+  // Marcial aclara "2 cajas (= 384 un.)" en los sobres, pero Dubix los vende por caja.
+  return dispatch({name,note,qty,unit,requested:unit==='kg',expectedUnits:m[3]&&/^cajas?$/.test(unit)&&!/\bsobres?\b/i.test(name)?num(m[3]):undefined});
  });
  return {client,label:client,ref:id,lines,created:Date.now()};
 }
