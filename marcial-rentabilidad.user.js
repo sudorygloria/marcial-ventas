@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Marcial – Rentabilidad Dubix
 // @namespace    https://github.com/oscarbiach
-// @version      2.17.2
+// @version      2.18.0
 // @description  Marcial Ventas · Rentabilidad, acuerdos por cliente, sugerencias y controles de venta en Dubix.
 // @match        https://app.dubix.com.ar/*
 // @match        https://oscarbiach.github.io/marcial-pedidos/*
@@ -29947,6 +29947,8 @@ let privateView=!!GM_getValue("mv.private",false),selected=-1;
 // Recargo por renglón, sobre el precio unitario de Dubix antes de descuentos.
 let slicing=false;
 const slicedRows=new WeakMap();
+// Dubix redondea distinto en la lista y en la casilla: puede haber un centavo de diferencia.
+const nearCent=(a,b)=>Math.abs(a-b)<0.0151;
 const slicePrice=p=>Math.round(Math.round(p*100)*115/100)/100;
 function sliceButton(b,item,index,el,client){
  if(!(item.salePrice>0))return;
@@ -29967,11 +29969,12 @@ function sliceButton(b,item,index,el,client){
   e.preventDefault();e.stopPropagation();
   if(!e.isTrusted||slicing||adding||transferring)return;
   slicing=true;btn.disabled=true;
+  let opened=false;
   const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
   const valid=()=>documentKind()==='sale'&&customer()===client&&!adding&&!transferring;
   const read=()=>getOrder()?.rows[index];
   const same=r=>r&&r.code===item.code&&r.qty===item.qty&&r.bonus===item.bonus&&r.vat===item.vat;
-  const warn=()=>alert('Revisá el precio unitario de '+item.name+' en Dubix. No se pudo confirmar el cambio a '+ars(target)+'.');
+  const warn=()=>{if(opened&&valid())leaveRow();alert('Revisá el precio unitario de '+item.name+' en Dubix. No se pudo confirmar el cambio a '+ars(target)+'.')};
   try{
    const row=read(),root=row?.el||findRows()[index]?.el;
    if(!valid()||!same(row)||row.salePrice!==item.salePrice||!root?.contains(el))return warn();
@@ -29981,12 +29984,12 @@ function sliceButton(b,item,index,el,client){
    const cell=cells[0];
    cell.scrollIntoView({block:'nearest'});
    const rect=cell.getBoundingClientRect(),before=document.activeElement;
-   cell.click();
+   opened=true;cell.click();
    for(let n=0;n<12&&document.activeElement===before;n++)await wait(45);
    await wait(80);
    const field=document.activeElement,box=field?.getBoundingClientRect();
    if(!(field instanceof HTMLInputElement)||field===before||!root.contains(field)||field.disabled||field.readOnly||
-      !valid()||C.num(field.value)!==item.salePrice||box.right<rect.left||box.left>rect.right||box.bottom<rect.top||box.top>rect.bottom)return warn();
+      !valid()||!nearCent(C.num(field.value),item.salePrice)||box.right<rect.left||box.left>rect.right||box.bottom<rect.top||box.top>rect.bottom)return warn();
    const value=target.toFixed(2).replace('.',field.type==='number'||(/\.\d{1,2}$/.test(field.value)&&!field.value.includes(','))?'.':',');
    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(field,value);
    field.dispatchEvent(new Event('input',{bubbles:true}));
@@ -30002,10 +30005,10 @@ function sliceButton(b,item,index,el,client){
    for(let n=0;n<28&&valid();n++){
     await wait(120);
     const next=read();
-    if(!same(next)||next.salePrice!==target)continue;
+    if(!same(next)||!nearCent(next.salePrice,target))continue;
     const dest=next.el||el;
     if(active)slicedRows.delete(dest);
-    else slicedRows.set(dest,{code:item.code,client,base:item.salePrice,price:target});
+    else slicedRows.set(dest,{code:item.code,client,base:item.salePrice,price:next.salePrice});
     return;
    }
    warn();
@@ -30023,14 +30026,14 @@ function showBadges(items,usable){
    b.style.cssText='display:inline-flex;vertical-align:middle;margin-inline-start:7px;white-space:nowrap;pointer-events:auto;max-width:100%;';
    for(const type of ["pointerdown","mousedown","pointerup","dblclick","keydown","keyup"])b.addEventListener(type,e=>e.stopPropagation());b.attachShadow({mode:'open'});el.appendChild(b);rowBadges.set(el,b);
   }
-  b.onclick=e=>{e.preventDefault();e.stopPropagation();selected=items.indexOf(item);collapsed=false;render();shadow.querySelector('#body').scrollTop=0};
+  b.onclick=e=>{e.preventDefault();e.stopPropagation();if(privateView)return;selected=items.indexOf(item);collapsed=false;render();shadow.querySelector('#body').scrollTop=0};
   const known=usable&&Number.isFinite(item.profit)&&Number.isFinite(item.margin);
   const tone=known?C.status(item.profit,item.margin,minFor(item.code)-0.005):'unknown';
   const palette={green:['#166534','#dcfce7'],orange:['#9a3412','#ffedd5'],red:['#991b1b','#fee2e2'],unknown:['#475569','#e2e8f0']};
   const [fg,bg]=palette[tone];
 
   const compact=String(item.rawName||item.name).length>32;
-  const label=compact&&known?pct(item.margin):(known?ars(item.profit)+' · '+pct(item.margin):'Sin margen verificado');
+  const label=(compact||privateView)&&known?pct(item.margin):(known?ars(item.profit)+' · '+pct(item.margin):'Sin margen verificado');
   const title=known?'Ganancia bruta total del renglón, con IVA y bonificaciones':'No se pudo verificar la ganancia del renglón';
   if(compact&&el.firstChild!==b){el.prepend(b);b.style.marginInline='0 6px'}
   if(b.dataset.label!==label||b.dataset.tone!==tone){
@@ -30152,7 +30155,7 @@ function priceNotices(order,result,last,usable){
  if(usable&&!order.issues.length){
   const low=result.items.filter(i=>i.profit>=0&&Number.isFinite(i.margin)&&i.margin<minFor(i.code)-0.005).map(i=>{
    const min=minFor(i.code),price=minimumPrice(i,min,order.ratio);
-   return {code:i.code,name:i.name,text:privateView?'Está debajo del margen mínimo.':'Deja '+shortPct(Math.floor(i.margin*10+1e-6)/10)+' y el mínimo es '+shortPct(min)+'.'+(price?' Lo cumple con Precio Unit. desde '+ars(price)+', sin IVA.':'')};
+   return {code:i.code,name:i.name,text:'Deja '+shortPct(Math.floor(i.margin*10+1e-6)/10)+' y el mínimo es '+shortPct(min)+'.'+(price&&!privateView?' Lo cumple con Precio Unit. desde '+ars(price)+', sin IVA.':'')};
   });
   if(low.length>2)list.push({name:low.length+' productos bajo el margen mínimo',text:'',key:'',list:low.map(x=>x.name+' · '+x.text)});
   else list.push(...low.map(x=>({...x,key:''})));
@@ -30423,9 +30426,9 @@ function assistant(order,result,ready){
 function render(){let order=getOrder();if(!order){if(watch&&!watch.loading){watch.gone=watch.gone||Date.now();if(Date.now()-watch.gone>4000)watch=null}selected=-1;if(host){host.style.display='none';if(last){shadow.querySelector('#body').replaceChildren();last=''}}removeBadges();return}if(!host){if(document.getElementById('marcial-profit-overlay'))return;make();}host.style.display='block';const result=C.calc(order.rows,settings.catalog||{},settings.basis,order.ratio);let stale=Date.now()-settings.syncedAt>15*60*1000;const usable=!order.issues.length&&!stale&&!settings.syncError;
 const partial=usable&&!result.complete&&result.known>0;
 const valid=usable&&result.known>0;
-if(privateView)removeBadges();else showBadges(result.items,usable);
+showBadges(result.items,usable);
 const eye=shadow.querySelector('#eye'),min=shadow.querySelector('#min');
-eye.title=privateView?'Mostrar importes':'Ocultar importes';eye.setAttribute('aria-pressed',String(privateView));shadow.querySelector('#slash').style.display=privateView?'':'none';
+eye.title=privateView?'Mostrar la ganancia':'Ocultar la ganancia';eye.setAttribute('aria-pressed',String(privateView));shadow.querySelector('#slash').style.display=privateView?'':'none';
 min.textContent=collapsed?'+':'−';min.title=collapsed?'Expandir':'Minimizar';
 const panel=privateView?{}:assistant(order,result,!stale&&!settings.syncError);
 const goal=result.revenue>0?result.items.reduce((s,i)=>s+(Number.isFinite(i.cost)?i.revenue*minFor(i.code):0),0)/result.revenue:margin.general;
@@ -30451,7 +30454,7 @@ else if(order.rows.length||watch){
  if(panel.alerts?.length)items.yellow.push({name:'Control de errores',text:panel.alerts.length===1?'Hay 1 aviso más abajo.':'Hay '+panel.alerts.length+' avisos más abajo.',key:''});
  check=reviewHtml(items,collapsed);
 }
-let html=privateView?'<div class="small">Modo privado · Importes ocultos</div>':'<div class="small">'+(partial?'<b class="orange">Ganancia parcial · '+result.known+'/'+order.rows.length+' renglones</b>':'Ganancia bruta · con IVA')+'</div><div class="value"><span class="big">'+(valid?ars(result.profit):'—')+'</span><span class="pill '+cls+'">'+(valid?pct(result.margin):'—')+'</span></div>';
+let html='<div class="small">'+(partial?'<b class="orange">Ganancia parcial · '+result.known+'/'+order.rows.length+' renglones</b>':'Ganancia bruta · con IVA')+'</div><div class="value"><span class="big">'+(privateView?'$ •••••':valid?ars(result.profit):'—')+'</span><span class="pill '+cls+'">'+(valid?pct(result.margin):'—')+'</span></div>';
 html+=check;
 if(!privateView&&!collapsed){
  if(valid&&!partial)html+='<div class="track '+cls+'"><i style="width:'+Math.min(100,Math.max(0,goal>0?result.margin*100/goal:100))+'%"></i></div>'+row('Mínimo '+shortPct(goal),result.profit<0?'Pérdida':cls==='green'?'Alcanzado':'Revisar',cls);
@@ -30695,15 +30698,52 @@ async function transfer(task){
  document.body.append(box);
  let stop=false,stage='Abriendo Ventas',scan=false;
  // Mientras está el pedido, minimizar el panel si se tapan. Al cerrar el pedido vuelve como estaba.
- let tucked=false;
+ let tucked=false,moved=false,dragging=false,full=null,mine='';
+ const unshrink=()=>{if(full!==null){section.style.maxHeight=full;full=null}};
+ const section=root.querySelector('section'),head=root.querySelector('header');
+ const place=(x,y)=>{
+  box.style.right='auto';
+  box.style.left=Math.max(0,Math.min(innerWidth-box.offsetWidth,x))+'px';
+  box.style.top=Math.max(0,Math.min(innerHeight-box.offsetHeight,y))+'px';
+ };
+ const spot=GM_getValue('mv.order.xy',null);if(spot)place(spot.x,spot.y);
+ head.style.cssText='cursor:grab;touch-action:none;user-select:none;-webkit-user-select:none';
+ head.title='Arrastrá para mover · Doble clic para volver a su lugar';
+ // No sacarle el foco a Dubix mientras se carga el pedido.
+ head.addEventListener('mousedown',e=>e.preventDefault());
+ head.addEventListener('pointerdown',e=>{
+  if(e.button!==0||e.target.closest('button'))return;
+  const r=box.getBoundingClientRect(),dx=e.clientX-r.left,dy=e.clientY-r.top;
+  head.setPointerCapture(e.pointerId);dragging=true;let went=false;
+  const move=t=>{
+   if(!went&&Math.hypot(t.clientX-e.clientX,t.clientY-e.clientY)<4)return;
+   went=moved=true;unshrink();place(t.clientX-dx,t.clientY-dy);
+  };
+  head.addEventListener('pointermove',move);
+  head.addEventListener('lostpointercapture',()=>{
+   head.removeEventListener('pointermove',move);dragging=false;
+   if(went)GM_setValue('mv.order.xy',{x:box.offsetLeft,y:box.offsetTop});
+  },{once:true});
+ });
+ head.addEventListener('dblclick',e=>{
+  if(e.target.closest('button'))return;
+  moved=false;unshrink();Object.assign(box.style,{top:'12px',left:'',right:'18px'});GM_setValue('mv.order.xy',null);
+ });
  const tidy=setInterval(()=>{
   if(!box.isConnected){clearInterval(tidy);if(tucked&&collapsed){collapsed=false;render()}return}
-  if(!host||host.style.display==='none')return;
-  const a=box.getBoundingClientRect(),b=host.getBoundingClientRect();
-  if(!(a.left<b.right&&b.left<a.right&&a.top<b.bottom&&b.top<a.bottom))return;
-  if(!tucked&&!collapsed){tucked=true;collapsed=true;render()}
-  else if(collapsed&&b.top<innerHeight/3)box.style.top=b.bottom+8+'px';
-  else if(collapsed){const section=box.shadowRoot.querySelector('section');section.style.boxSizing='border-box';section.style.maxHeight=b.top-a.top-10+'px'}
+  const a=box.getBoundingClientRect();
+  if(!dragging&&(a.bottom>innerHeight&&a.top>0||a.right>innerWidth&&a.left>0)){place(a.left,a.top);return}
+  if(dragging||!host||host.style.display==='none')return;
+  const b=host.getBoundingClientRect();
+  if(moved||!(a.left<b.right&&b.left<a.right&&a.top<b.bottom&&b.top<a.bottom))return;
+  if(!tucked&&!collapsed){tucked=true;collapsed=true;render();return}
+  const spots=[[a.left,b.bottom+8],[a.left,b.top-a.height-8],[b.left-a.width-8,a.top],[b.right+8,a.top]];
+  const free=([x,y])=>x>=0&&y>=0&&x+a.width<=innerWidth&&y+a.height<=innerHeight;
+  if(!free(spots[0])&&b.top-a.top>=180){
+   if(full===null||section.style.maxHeight!==mine)full=section.style.maxHeight;
+   section.style.maxHeight=b.top-a.top-10+'px';mine=section.style.maxHeight;
+  }
+  else{const spot=spots.find(free);if(spot)place(...spot)}
  },250);
  const report=s=>{root.querySelector('p').textContent=s};
  const warn=s=>{const p=root.querySelector('p');p.style.cssText='color:#863400;background:#fff1dc;padding:8px;border-radius:6px;font-weight:600';report(s)};
