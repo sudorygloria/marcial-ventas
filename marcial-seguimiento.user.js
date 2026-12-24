@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Marcial – Seguimiento con un clic
 // @namespace    https://github.com/oscarbiach
-// @version      0.5.1
+// @version      0.6.0
 // @description  Abre el chat de WhatsApp Web con el mensaje escrito y anota el seguimiento en Marcial. El Enter lo da siempre la persona.
 // @updateURL    https://raw.githubusercontent.com/sudorygloria/marcial-ventas/main/marcial-seguimiento.user.js
 // @downloadURL  https://raw.githubusercontent.com/sudorygloria/marcial-ventas/main/marcial-seguimiento.user.js
@@ -196,32 +196,37 @@
       const st = global('state'), c = cliente(clave), nuevo = ((st && st.pedidos) || []).some(p => norm(p.cliente) === clave && !p.eliminado_en && p.estado !== 'Cancelado' && !String(p.notas || '').startsWith('🔁 REPOSICIÓN') && c && String(p.fechaPedido || p.fecha).slice(0, 10) > c.ultimo);
       return { escrito: a && a.escrito ? String(a.escrito).slice(0, 10) : '', freno: pausa ? 'Quedó sin seguimiento' : nuevo ? 'Ya cargaron un pedido nuevo' : cargar.nombres.has(clave) ? 'Tiene un pedido para cargar' : '' };
     }
-    async function buscar(clave) {
+    async function buscar(clave, q) {
       const sb = global('sb'), c = cliente(clave); if (!sb || !c) throw new Error('Actualizá la agenda de Marcial');
       const comunes = new Set(['para', 'casa', 'bar', 'resto', 'pizzeria', 'rotiseria', 'kiosco', 'almacen', 'burger', 'santa', 'san']);
-      const pal = [...new Set(norm(c.nombre).replace(/[^a-z0-9ñ ]/g, ' ').split(' ').filter(w => w.length >= 3))].sort((a, b) => comunes.has(a) - comunes.has(b) || b.length - a.length).slice(0, 3);
+      const pal = q ? [q] : [...new Set(norm(c.nombre).replace(/[^a-z0-9ñ ]/g, ' ').split(' ').filter(w => w.length >= 3))].sort((a, b) => comunes.has(a) - comunes.has(b) || b.length - a.length).slice(0, 3);
       const rs = await Promise.all(pal.map(q => sb.rpc('wa_contacts_page', { p_query: q, p_client: null, p_offset: 0, p_limit: 20 })));
       if (rs.length && rs.every(r => r.error)) throw new Error('Marcial no pudo buscar los contactos');
       const m = new Map();
-      (c.opciones || []).forEach(t => m.set(t, { tel: t, nombre: 'Vinculado en Marcial', nota: vinc.compartidos.has(t) ? 'También figura para otro cliente' : 'Hay más de un número: elegí el correcto', pts: 9 }));
+      (q ? [] : c.opciones || []).forEach(t => m.set(t, { tel: t, nombre: 'Vinculado en Marcial', nota: vinc.compartidos.has(t) ? 'También figura para otro cliente' : 'Hay más de un número: elegí el correcto', pts: 9 }));
       rs.forEach(r => (r.data || []).forEach(x => {
-        const t = telLimpio(x.phone_number); if (!t || (x.linked_client_name && norm(x.linked_client_name) !== clave)) return;
-        const n = norm(x.display_name), pts = pal.filter(p => n.includes(p)).length; if (!pts || m.has(t)) return;
+        const t = telLimpio(x.phone_number); const ajeno = x.linked_client_name && norm(x.linked_client_name) !== clave ? x.linked_client_name : ''; if (!t || (ajeno && !q)) return;
+        const n = norm(x.display_name), pts = q ? (ajeno ? 1 : 2) : pal.filter(p => n.includes(p)).length; if (!pts || m.has(t)) return;
         const u = x.last_inbound_at && ymdAR(new Date(x.last_inbound_at));
-        m.set(t, { tel: t, nombre: x.display_name || 'Sin nombre', key: x.contact_key, pts, nota: u ? (u === c.ultimo ? `Te escribió el ${corta(u)}, el mismo día de su último pedido` : `Último mensaje: ${corta(u)}`) : 'Sin mensajes registrados' });
+        m.set(t, { tel: t, nombre: x.display_name || 'Sin nombre', key: x.contact_key, pts, ajeno, nota: ajeno ? `Ya está vinculado a ${ajeno}` : u ? (u === c.ultimo ? `Te escribió el ${corta(u)}, el mismo día de su último pedido` : `Último mensaje: ${corta(u)}`) : 'Sin mensajes registrados' });
       }));
-      return [...m.values()].sort((a, b) => b.pts - a.pts).slice(0, 5);
+      return [...m.values()].sort((a, b) => b.pts - a.pts).slice(0, q ? 8 : 5);
     }
     async function ejecutar(o) {
       if (o.usuario && o.usuario !== quien()) throw new Error(`Lo anotó ${o.usuario}: entrá a Marcial con ese usuario`);
       if (o.tipo === 'revisar') return revisar(o.clave);
-      if (o.tipo === 'buscar') return buscar(o.clave);
+      if (o.tipo === 'buscar') return buscar(o.clave, o.q);
       const sb = global('sb'), al = almacen(); if (!al || !quien()) throw new Error('Entrá a Marcial con tu usuario');
       if (o.tipo === 'pedido') {   // va a «Pedidos para cargar», igual que lo haría la app; el id evita duplicarlo
         const r = await sb.from('pedidos_a_cargar').upsert({ id: o.idPedido, autor: quien(), cliente: o.nombre, texto: o.texto }, { onConflict: 'id', ignoreDuplicates: true });
         if (r.error) throw new Error(r.error.message || 'No se pudo guardar'); cargar.ts = 0; try { W.PedidosACargar.refrescar(); } catch (e) { /* se ve en el próximo refresco */ } return true;
       }
-      if (o.tipo === 'vincular') { const r = await sb.rpc('wa_review_client_link', { p_client: o.nombre, p_contact: o.key }); if (r.error) throw new Error(r.error.message); vinc.ts = 0; return true; }
+      if (o.tipo === 'vincular') {
+        if (!o.key) {   // número escrito a mano: se vincula si Marcial ya conoce ese contacto y no es de otro cliente
+          const b = await sb.rpc('wa_contacts_page', { p_query: o.tel.slice(-10), p_client: null, p_offset: 0, p_limit: 20 }); if (b.error) throw new Error(b.error.message);
+          const x = (b.data || []).find(y => telLimpio(y.phone_number) === o.tel); if (!x || x.linked_client_name) return false; o = Object.assign({}, o, { key: x.contact_key });
+        }
+        const r = await sb.rpc('wa_review_client_link', { p_client: o.nombre, p_contact: o.key }); if (r.error) throw new Error(r.error.message); vinc.ts = 0; return true; }
       const r = o.tipo === 'escribi' ? await al.escribi({ clave: o.clave, fecha: o.fecha })
         : o.tipo === 'contacto' ? await al.contactoRegistrar({ id: o.id, clave: o.clave, resultado: o.resultado, volver_el: o.volver, nota: o.nota || '', ciclo: o.ciclo }) : { ok: false, error: 'Acción desconocida' };
       if (!r || !r.ok) throw new Error((r && r.error) || 'No se pudo guardar');
@@ -354,8 +359,8 @@
     const enSuChat = () => !!M.titulo && titulo() === M.titulo;
 
     // Le pide algo a la pestaña de Marcial y espera la respuesta.
-    async function pedir(tipo, clave, ms) {
-      const o = guardarOp({ id: uuid(), tipo, clave, ts: Date.now(), estado: 'pend' }); poner('timbre', o.id);
+    async function pedir(tipo, clave, ms, q) {
+      const o = guardarOp({ id: uuid(), tipo, clave, q: q || '', ts: Date.now(), estado: 'pend' }); poner('timbre', o.id);
       for (const fin = Date.now() + ms; Date.now() < fin;) {
         await esperar(200); const r = leer('op:' + o.id, null);
         if (r && r.estado === 'ok') { GM_deleteValue('op:' + o.id); return r.res; }
@@ -398,15 +403,16 @@
         if (r.freno) { hecho(clave, r.freno); return paso('fin', { texto: r.freno }); }
         const nuevo = r.escrito && r.escrito !== c.escrito && r.escrito >= c.ultimo;
         if (nuevo) { A.otro = r.escrito; hecho(clave, `Le escribieron ${cuando(r.escrito)}`); }   // lo anotó otra PC después de armar la lista
-        const tel = telDe(c); if (!tel) { paso('numero'); return candidatos(clave); }
+        const tel = telDe(c); if (!tel) return cambiarNumero();
         abrirChat(tel);
       } catch (e) { if (n === pedido) { U.error = e.message; paso('sinmarcial'); } }
     }
-    async function candidatos(clave) {
-      U.cand = null; U.error = ''; pintar();
-      try { const r = await pedir('buscar', clave, 20000); if (A && A.clave === clave) U.cand = r; } catch (e) { U.cand = []; U.error = e.message; }
-      pintar();
+    async function candidatos(clave, q) {
+      const n = U.busca = (U.busca || 0) + 1, ver = () => (U.llenar && q !== undefined ? U.llenar() : pintar()); U.cand = null; U.error = ''; ver();
+      let l = []; try { l = await pedir('buscar', clave, 20000, q); } catch (e) { U.error = e.message; }
+      if (n !== U.busca || !A || A.clave !== clave) return; U.cand = l; ver();
     }
+    function cambiarNumero() { U.num = ''; U.tit = titulo(); paso('numero'); candidatos(A.clave); }
     function abrirChat(tel) { A = Object.assign({}, A, { paso: 'abriendo', tel, ts: Date.now() }); guardar(); location.assign('/send?phone=' + encodeURIComponent(tel)); }
     // La página se recarga con el chat pedido. Se espera a que termine de cargar los mensajes antes de mirarlos.
     async function alAbrir() {
@@ -459,10 +465,10 @@
       const f = fecha || hoy(), o = anotar({ tipo: 'escribi', clave: A.clave, fecha: f });
       hecho(A.clave, f === hoy() ? 'Escrito hoy' : `Le escribieron ${cuando(f)}`); paso('enviado', { op: o.id, desde: f });
     }
-    function resultado(res, volver) {
-      const c = cliente(A.clave), nom = { tiene_stock: 'Tiene stock', no_interesa: 'No le interesa', no_contesto: 'No contestó' }[res];
-      const o = anotar({ tipo: 'contacto', clave: A.clave, resultado: res, volver: volver || null, ciclo: c ? c.ultimo : null, desde: Date.now() + 6000 });
-      const t = nom + (volver ? ` · volver el ${larga(volver)}` : ''); hecho(A.clave, t); paso('fin', { op: o.id, texto: t, antes: A.paso === 'dia' ? 'enviado' : A.paso });
+    function resultado(res, volver, mot, det) {
+      const c = cliente(A.clave), nom = mot || 'No contestó', nt = [mot && mot !== 'Tiene stock' && mot !== 'Otro' ? mot : '', String(det || '').trim()].filter(Boolean).join(': ').slice(0, 500);
+      const o = anotar({ tipo: 'contacto', clave: A.clave, resultado: res, volver: volver || null, nota: nt, ciclo: c ? c.ultimo : null, desde: Date.now() + 6000 });
+      const t = nom + (volver ? ` · volver el ${larga(volver)}` : ''); hecho(A.clave, t); paso('fin', { op: o.id, texto: t, antes: A.paso === 'motivo' ? A.antes : A.paso });
     }
     function deshacer() { const o = leer('op:' + A.op, null); if (!o || o.estado === 'ok' || !o.desde || o.desde <= Date.now()) return pintar(); GM_deleteValue('op:' + A.op); hecho(A.clave, A.antes === 'enviado' ? 'Escrito hoy' : ''); paso(A.antes, { op: '' }); }
     function siguiente() {
@@ -476,77 +482,116 @@
     const final = () => { const n = pendientes().filter(x => salteados().includes(x.clave)).length; return [nota('ok', grupo() === 'Esperando' ? 'No queda nadie más para revisar' : 'Terminaste con los clientes de hoy', !n ? '' : grupo() === 'Esperando' ? `${n === 1 ? 'Queda 1' : `Quedan ${n}`} sin respuesta anotada.` : `${n === 1 ? 'Quedó 1 salteado' : `Quedaron ${n} salteados`}.`), n ? el('div', { class: 'op' }, B(grupo() === 'Esperando' ? 'Revisar de nuevo' : n === 1 ? 'Volver al salteado' : 'Repasar los salteados', repasar, 'p')) : null]; };
     // Al saltear, saca del cuadro solo el texto que puso la extensión y nadie tocó.
     async function limpiarYseguir(f) { if (A && A.paso === 'escribir' && A.puse && enSuChat() && texto() === A.puse.trim()) await meter(''); f(); }
-    function numero(tel, key) {
+    function numero(tel, key, escrito) {
       const n = leer('numeros', {}); n[A.clave] = { tel, ts: Date.now() }; poner('numeros', n);
-      if (key && leer('vincular', true)) anotar({ tipo: 'vincular', clave: A.clave, nombre: cliente(A.clave).nombre, key });
-      abrirChat(tel);
+      if ((key || escrito) && leer('vincular', true)) anotar({ tipo: 'vincular', clave: A.clave, nombre: cliente(A.clave).nombre, key: key || '', tel });
+      A = Object.assign({}, A, { vin: !!key }); abrirChat(tel);
     }
 
     // ── Panel ──
     const caja = el('div', { id: 'mk-seguimiento' }), raiz = caja.attachShadow({ mode: 'open' }), hoja = new CSSStyleSheet();
-    hoja.replaceSync(`:host{all:initial;position:fixed;top:0;right:0;height:100vh;z-index:900;font:15px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif;color:#17293d}
-      *{box-sizing:border-box}.panel{width:340px;height:100%;background:#fbfcfe;border-left:1px solid #d3dce6;display:flex;flex-direction:column}
-      .cab{background:#102842;color:#fff;padding:9px 10px 9px 16px;display:flex;align-items:center;gap:10px;font-weight:700}.cab span{flex:1;text-align:right;font-weight:500;font-size:14px}.cab button{background:none;border:0;color:#fff;font:inherit;cursor:pointer;padding:4px 8px;border-radius:6px}.cab button:hover{background:#ffffff22}
-      .cu{flex:1;overflow:auto;padding:16px;display:flex;flex-direction:column;gap:14px}.pie{padding:12px 16px;border-top:1px solid #dfe6ee;background:#fff;display:grid;gap:7px}
-      h2{margin:0 0 3px;font-size:19px;color:#102842;overflow-wrap:anywhere}h3{margin:0 0 5px;font-size:13px;font-weight:600;color:#5b6b7d}p{margin:3px 0 0}.sub{color:#5b6b7d;font-size:13.5px}
-      .pill{display:inline-block;border-radius:6px;padding:1px 7px;font-size:12px;font-weight:600;background:#e9eef3;color:#475566}
-      .n{border-radius:10px;padding:11px 13px;background:#e6f0fb;color:#1d5a96;overflow-wrap:anywhere}.n.am{background:#fff1d2;color:#7d4b00}.n.ok{background:#e2f5ea;color:#14713f}.n.er{background:#fde8e6;color:#a12626}
-      .op{display:grid;gap:7px}.dos{display:grid;grid-template-columns:1fr 1fr;gap:7px}.pick{text-align:left;font-weight:500}.pick b{display:block}ul{margin:0;padding-left:18px}li{overflow-wrap:anywhere}
-      .chips{display:flex;gap:6px;flex-wrap:wrap}.ch{font:inherit;font-size:13px;border:1px solid #c5d0dc;background:#fff;color:inherit;border-radius:16px;padding:5px 11px;cursor:pointer}.ch[aria-pressed=true]{background:#102842;color:#fff;border-color:#102842}
-      textarea{height:104px;resize:vertical}.sol{position:absolute;right:0;top:40vh;writing-mode:vertical-rl;background:#102842;color:#fff;border:0;border-radius:10px 0 0 10px;padding:14px 8px;font:600 13px system-ui;cursor:pointer}` + ESTILO);
+    // Todo se declara en .panel y .sol: los estilos de WhatsApp le ganan a :host y en Windows cambiaban la letra.
+    hoja.replaceSync(ESTILO + `:host{position:fixed!important;top:0;right:0;height:100vh;z-index:900;display:block!important}*{box-sizing:border-box}
+      .panel,.sol{--f:#fff;--f2:#f3f5f7;--t:#14202b;--s:#5c6b78;--l:#e2e7eb;--a:#102842;--at:#fff;--ok:#0b7a4b;--av:#8a5300;--er:#b3261e;font:400 15px/1.45 "Segoe UI",system-ui,-apple-system,Roboto,Arial,sans-serif;color:var(--t);text-align:left;letter-spacing:normal}
+      .osc{--f:#161b1f;--f2:#222a30;--t:#e9edef;--s:#9aa7b0;--l:#2b343b;--a:#f5c842;--at:#14202b;--ok:#5ad19a;--av:#f3bd5b;--er:#ff9c92}
+      .panel{width:340px;height:100%;background:var(--f);border-left:1px solid var(--l);display:flex;flex-direction:column}
+      .cab{padding:14px 10px 10px 20px;display:flex;align-items:center;gap:8px;font-size:13.5px;color:var(--s)}.cab b{flex:1;font-weight:600}.cab button,.lk{background:none;border:0;font:inherit;color:var(--s);cursor:pointer;padding:5px 9px;border-radius:7px}.cab button:hover{background:var(--f2)}
+      .bar{height:3px;background:var(--l);margin:0 20px;border-radius:3px;overflow:hidden;flex:none}.bar i{display:block;height:100%;background:var(--a);border-radius:3px}
+      .cu{flex:1;overflow:auto;padding:20px;display:flex;flex-direction:column;gap:18px}.cu>*{flex:none}.pie{padding:14px 20px 18px}.pie .b{width:100%;min-height:46px;font-size:15px}
+      h2{margin:0;font-size:23px;line-height:1.2;font-weight:700;letter-spacing:-.01em;overflow-wrap:anywhere}h3{margin:0 0 8px;font-size:14px;font-weight:600}p{margin:2px 0 0}.sub{color:var(--s);font-size:14px}h2+.sub{margin-top:5px}
+      .wa{display:flex;align-items:baseline;gap:4px;font-size:14px;color:var(--s);margin-top:3px}.wa .te{white-space:nowrap}.wa span{min-width:0;overflow-wrap:anywhere}.lk{padding:2px 6px;color:var(--t);text-decoration:underline;text-underline-offset:3px;font-size:14px}.lk.so{padding:6px 0;align-self:flex-start}
+      .n b{display:block;font-size:16px;font-weight:650;line-height:1.3}.n p{color:var(--s);font-size:14px}.n.ok b{color:var(--ok)}.n.am b{color:var(--av)}.n.er b{color:var(--er)}
+      .bur{background:var(--f2);border-radius:4px 14px 14px 14px;padding:10px 14px;margin-top:8px;overflow-wrap:anywhere}
+      .b{background:var(--f2);color:var(--t);border:1px solid transparent;border-radius:11px;padding:10px 14px;min-height:42px;font-size:14.5px}.b:hover:not(:disabled){border-color:var(--s)}.b.p{background:var(--a);color:var(--at);border-color:transparent}.b.p:hover:not(:disabled){filter:brightness(1.1)}.b.s{min-height:34px;padding:6px 12px;font-size:13.5px}
+      .op{display:grid;gap:8px}.dos{display:grid;grid-template-columns:1fr 1fr;gap:8px}.dos .b{padding:9px 6px}.pick{text-align:left;font-weight:400}.pick b{display:block;font-weight:600}.pick span{color:var(--s);font-size:13px}
+      .chips{display:flex;gap:7px;flex-wrap:wrap}.ch{font:inherit;font-size:14px;border:1px solid var(--l);background:none;color:inherit;border-radius:18px;padding:6px 13px;cursor:pointer}.ch:hover{border-color:var(--s)}.ch[aria-pressed=true]{background:var(--a);color:var(--at);border-color:var(--a)}
+      .fi{border-top:1px solid var(--l);padding-top:16px;display:grid;gap:14px;font-size:14px}.fi h3{margin:0 0 3px;color:var(--s);font-weight:500;font-size:13.5px}ul{margin:0;padding:0;list-style:none}li{overflow-wrap:anywhere}
+      textarea,input[type=text],input[type=date],input[type=search]{width:100%;font:inherit;background:var(--f2);color:var(--t);border:1px solid var(--l);border-radius:11px;padding:10px 13px}.osc input{color-scheme:dark}::placeholder{color:var(--s);opacity:1}textarea{height:76px;resize:vertical}textarea.al{height:120px}
+      .sol{position:absolute;right:0;top:40vh;writing-mode:vertical-rl;background:var(--a);color:var(--at);border:0;border-radius:11px 0 0 11px;padding:16px 9px;font-weight:600;font-size:14px;cursor:pointer}`);
     raiz.adoptedStyleSheets = [hoja]; D.documentElement.append(caja);
     const correr = si => { const a = D.querySelector('#app'); if (a) a.style.width = si ? 'calc(100% - 340px)' : ''; };
     const B = (t, on, cls, off) => el('button', { type: 'button', class: 'b ' + (cls || ''), on, disabled: !!off }, t);
+    const oscuro = () => { const m = (getComputedStyle(D.body).backgroundColor.match(/[\d.]+/g) || []).map(Number); return D.body.classList.contains('dark') || D.documentElement.classList.contains('dark') || (m.length >= 3 && m[3] !== 0 && m[0] + m[1] + m[2] < 300); };
+    const link = (t, on, cls) => el('button', { type: 'button', class: 'lk ' + (cls || ''), on }, t);
+    const burbuja = t => el('div', { class: 'bur' }, String(t).slice(0, 220));
     const nota = (cls, t, d) => el('div', { class: 'n ' + cls, role: 'status' }, el('b', {}, t), d && el('p', {}, d));
     const bloque = (t, ...h) => el('div', {}, el('h3', {}, t), h);
     function ficha(c) {
-      return [c.repo.length ? nota('am', 'Tiene una reposición pendiente', `${c.repo.join(', ')}. Atendela antes de ofrecer algo.`) : null,
-        c.ult ? bloque(`Último pedido · ${corta(c.ult.fecha)}`, el('ul', {}, c.ult.items.map(x => el('li', {}, x)))) : null,
-        c.dejo.length ? bloque('Dejó de llevar', el('ul', {}, c.dejo.map(x => el('li', {}, x)))) : null];
+      const h = [c.repo.length ? nota('am', 'Tiene una reposición pendiente', `${c.repo.join(', ')}. Atendela antes de ofrecer algo.`) : null,
+        c.ult ? bloque(`Último pedido, ${corta(c.ult.fecha)}`, el('ul', {}, c.ult.items.map(x => el('li', {}, x)))) : null,
+        c.dejo.length ? bloque('Dejó de llevar', el('ul', {}, c.dejo.map(x => el('li', {}, x)))) : null].filter(Boolean);
+      return h.length ? el('div', { class: 'fi' }, h) : null;
     }
+    const aMotivo = m => { U.mot = m || ''; paso('motivo', { antes: A.paso }); };
     function respuestas() {
-      return bloque('¿Ya contestó?', el('div', { class: 'dos' }, B('Hizo pedido', () => paso('pedido', { antes: A.paso })), B('Tiene stock', () => { U.res = 'tiene_stock'; paso('dia'); }), B('No le interesa', () => { U.res = 'no_interesa'; paso('dia'); }), B('No contestó', () => resultado('no_contesto'))));
+      return bloque('¿Qué te contestó?', el('div', { class: 'op' }, B('Hizo un pedido', () => paso('pedido', { antes: A.paso }), 'p'), B('No pidió: anotar el motivo', () => aMotivo()), A.msj ? null : B('No contestó', () => resultado('no_contesto'))));
     }
     function anotado() {
       const o = A.op && leer('op:' + A.op, null); if (!o || o.estado === 'ok') return null;
       if (o.estado === 'error') return el('div', { class: 'n er', role: 'alert' }, el('b', {}, 'Todavía no quedó anotado en Marcial'), el('p', {}, o.error + '. Se vuelve a intentar solo.'));
       return o.desde && o.desde > Date.now() ? el('div', { class: 'op' }, B('Deshacer', deshacer, 's')) : Date.now() - (o.desde || o.ts) > 8000 ? nota('am', 'Falta anotarlo en Marcial', 'Abrí Marcial en esta PC y se guarda solo.') : el('div', { class: 'sub', role: 'status' }, 'Anotando en Marcial…');
     }
-    function dias() {
-      const l = []; for (let d = mas(hoy(), 1); l.length < 4; d = mas(d, 1)) if (aF(d).getDay()) l.push(d);
-      const sinDom = d => { while (!aF(d).getDay() || feriado(d)) d = mas(d, 1); return d; }; [7, 14].map(n => sinDom(mas(hoy(), n))).forEach(d => { if (!l.includes(d)) l.push(d); });
-      const f = el('input', { type: 'date', min: mas(hoy(), 1), max: mas(hoy(), 120), 'aria-label': 'Otra fecha' }), er = el('div', { class: 'sub', role: 'alert' });
-      return [bloque(`${U.res === 'tiene_stock' ? 'Tiene stock' : 'No le interesa'}. ¿Cuándo le escribimos?`, el('div', { class: 'dos' }, l.map(d => B(feriado(d) ? `${corta(d)} · Feriado` : larga(d), () => resultado(U.res, d), '', feriado(d))))),
-        bloque('Otra fecha', el('div', { class: 'op' }, f, er, B('Usar esta fecha', () => { const v = f.value; er.textContent = !v || v <= hoy() || v > mas(hoy(), 120) ? 'Elegí una fecha desde mañana.' : !aF(v).getDay() ? 'Ese día es domingo.' : feriado(v) ? 'Ese día es feriado.' : ''; if (!er.textContent) resultado(U.res, v); }))), B('Volver', () => paso('enviado'))];
+    // Motivo por el que no pidió y cuándo volver a escribirle. En Marcial queda como resultado del contacto, con el motivo en la nota.
+    const MOT = [['Tiene stock', 'tiene_stock'], ['No necesita por ahora', 'no_interesa'], ['Precio', 'no_interesa'], ['Le compra a otro', 'no_interesa'], ['Está cerrado', 'no_interesa'], ['Otro', 'no_interesa']];
+    function motivo() {
+      const l = [], sinDom = d => { while (!aF(d).getDay() || feriado(d)) d = mas(d, 1); return d; };
+      [1, 2, 3, 14].map(n => sinDom(mas(hoy(), n))).forEach(d => { while (l.includes(d)) d = sinDom(mas(d, 1)); l.push(d); });
+      const sem = proxima(hoy()), er = el('div', { class: 'n er', role: 'alert' }), ta = el('textarea', { 'aria-label': 'Detalle del motivo', maxlength: '400', placeholder: 'Detalle (opcional)' }, U.det || '');
+      ta.addEventListener('input', () => { U.det = ta.value; });
+      const f = el('input', { type: 'date', min: mas(hoy(), 1), max: mas(hoy(), 120), 'aria-label': 'Otra fecha' });
+      const listo = v => {
+        const m = MOT.find(x => x[0] === U.mot), falta = !m ? 'Elegí el motivo.' : m[0] === 'Otro' && !String(U.det || '').trim() ? 'Escribí cuál es el motivo.' : !v || v <= hoy() || v > mas(hoy(), 120) ? 'Elegí una fecha desde mañana.' : !aF(v).getDay() ? 'Ese día es domingo.' : feriado(v) ? 'Ese día es feriado.' : '';
+        er.replaceChildren(falta ? el('b', {}, falta) : ''); if (falta) return er.scrollIntoView({ block: 'nearest' }); resultado(m[1], v, m[0], U.det);
+      };
+      f.addEventListener('change', () => { if (f.value) listo(f.value); });
+      return [bloque('¿Por qué no pidió?', el('div', { class: 'chips' }, MOT.map(([t]) => el('button', { type: 'button', class: 'ch', 'aria-pressed': String(U.mot === t), on: () => { U.mot = t; pintar(); } }, t)))), ta, er,
+        bloque('¿Cuándo le volvemos a escribir?', el('div', { class: 'op' }, B(`En una semana, ${larga(sem)}`, () => listo(sem), 'p'), el('div', { class: 'dos' }, l.filter(d => d !== sem).map(d => B(larga(d), () => listo(d)))), f)), link('Volver', () => paso(A.antes || 'enviado'), 'so')];
     }
+    // Contestó que no: se ofrece primero anotar el motivo en vez de cargar un pedido.
+    const diceNo = t => { const x = norm(t); return /\b(no|nono|noo+|tengo|todavia|por ahora|estoy bien|cualquier cosa)\b/.test(x) && !/\b(mandame|manda|anotame|necesito|pasame|traeme|sumame|quiero|haceme)\b/.test(x); };
     function cuerpo(c) {
       const p = A.paso, alerta = M.baja && ['escribio', 'escribir', 'ya'].includes(p) ? nota('er', 'Pidió que no le escriban', 'Fijate en la conversación antes de mandarle algo.') : null;
       if (p === 'revisando') return [nota('', 'Revisando en Marcial…')];
       if (p === 'abriendo') return [nota('', 'Abriendo el chat…', telVer(A.tel))];
       if (p === 'sinmarcial') return [nota('er', 'No pude revisar Marcial', U.error || 'Probá de nuevo.'), el('div', { class: 'op' }, B('Reintentar', () => ir(A.clave), 'p'))];
-      if (p === 'nochat') return [nota('er', 'No se abrió el chat', U.error || 'Probá de nuevo.'), el('div', { class: 'op' }, B('Reintentar', () => ir(A.clave), 'p'), B('Cambiar el número', () => { paso('numero'); candidatos(A.clave); }))];
+      if (p === 'nochat') return [nota('er', 'No se abrió el chat', U.error || 'Probá de nuevo.'), el('div', { class: 'op' }, B('Reintentar', () => ir(A.clave), 'p'), B('Cambiar el número', cambiarNumero))];
       if (p === 'numero') {
-        const i = el('input', { type: 'tel', placeholder: 'Ej.: 342 555 0101', 'aria-label': 'Número de WhatsApp' }), er = el('div', { class: 'sub', role: 'alert' });
-        i.value = U.num || ''; i.addEventListener('input', () => { U.num = i.value; });
-        return [nota('am', '¿Cuál es su WhatsApp?', 'Se confirma una sola vez.'), U.cand === null ? el('div', { class: 'sub' }, 'Buscando en los contactos…') : el('div', { class: 'op' }, U.cand.map(x => el('button', { type: 'button', class: 'b pick', on: () => numero(x.tel, x.key) }, el('b', {}, `${x.nombre} · ${telVer(x.tel)}`), x.nota)), !U.cand.length && el('div', { class: 'sub' }, U.error || 'No encontré ningún contacto parecido.')),
-          bloque('Escribir el número', el('div', { class: 'op' }, i, er, B('Usar este número', () => { const t = telAR(i.value); if (!t) { er.textContent = 'Escribilo con característica, sin 0 ni 15.'; return i.focus(); } numero(t); })))];
+        const i = el('input', { type: 'search', placeholder: 'Nombre en WhatsApp o número', 'aria-label': 'Buscar por nombre en WhatsApp o número', autocomplete: 'off' }), li = el('div', { class: 'op' }); let espera;
+        const fila = (t, d, on, off) => el('button', { type: 'button', class: 'b pick', on, disabled: !!off }, el('b', {}, t), el('span', {}, d));
+        U.llenar = () => {
+          const t = telAR(i.value), xs = U.cand || [], ab = titulo();
+          li.replaceChildren(...[ab && ab !== U.tit && ab !== i.value ? fila(`Es el chat abierto: ${ab}`, 'Buscarlo en los contactos de Marcial', () => { i.value = U.num = ab; candidatos(A.clave, ab); }) : null,
+            ...xs.map(x => fila(x.nombre, `${telVer(x.tel)} · ${x.nota}`, () => numero(x.tel, x.key), x.ajeno)),
+            t && U.cand !== null && !xs.some(x => x.tel === t) ? fila(`Usar ${telVer(t)}`, U.error ? 'No pude consultar Marcial: queda solo en esta PC' : 'Marcial no tiene este contacto: queda solo en esta PC', () => numero(t, '', true)) : null,
+            U.cand === null ? el('div', { class: 'sub' }, 'Buscando…') : !xs.length && !t ? el('div', { class: 'sub' }, U.error || (i.value ? 'No hay ningún contacto con ese nombre o número.' : 'No encontré ninguno parecido. Buscalo por el nombre que tiene en WhatsApp.')) : null].filter(Boolean));
+        };
+        i.value = U.num || ''; i.addEventListener('input', () => { U.num = i.value; clearTimeout(espera); U.busca = (U.busca || 0) + 1; U.cand = null; U.llenar(); const v = i.value.trim(), d = telAR(v); espera = setTimeout(() => candidatos(A.clave, d ? d.slice(-10) : v.length > 1 ? v : ''), 350); });
+        U.llenar(); return [nota('am', '¿Cuál es su WhatsApp?', 'Elegilo una vez y queda vinculado a este cliente.'), i, li];
       }
-      if (p === 'escribio') return [alerta, nota('', `Te escribió ${cuando(A.desde)}`, `«${String(A.msj).slice(0, 220)}»`), el('div', { class: 'sub' }, 'No hay un pedido cargado después de ese día. ¿Qué era?'),
-        el('div', { class: 'op' }, B('Es un pedido', () => paso('pedido', { antes: 'escribio' }), 'p'), B('Preguntó algo: contestarle', () => escribir('')), B('Escribirle igual', () => escribir(textos()[c.tipo]))), ficha(c)];
+      if (p === 'escribio') {
+        const no = diceNo(A.msj);
+        return [alerta, el('div', { class: 'n' }, el('b', {}, `Te escribió ${cuando(A.desde)}`), burbuja(A.msj)), bloque('¿Qué era?', el('div', { class: 'op' },
+          (x => (no ? x.reverse() : x))([B('Es un pedido', () => paso('pedido', { antes: 'escribio' }), no ? '' : 'p'), B('No necesita: anotar el motivo', () => aMotivo(no ? 'No necesita por ahora' : ''), no ? 'p' : '')]),
+          B('Preguntó algo: contestarle', () => escribir('')), B('Escribirle igual', () => escribir(textos()[c.tipo])))), ficha(c)];
+      }
       if (p === 'ya') return [alerta, nota('am', `Ya le escribieron ${cuando(A.desde)}`, `Todavía no contestó. Le toca de nuevo el ${larga(proxima(A.desde))}.`), el('div', { class: 'op' }, A.otro ? null : B('Marcar que ya le escribimos', () => registrado(A.desde), 'p'), B('Escribirle igual', () => escribir(textos()[c.tipo]))), ficha(c)];
       if (p === 'escribir') {
         const t = textos();
         if (!M.titulo || U.fuera) return [nota('am', 'Este no es el chat del cliente', `Volvé al chat de ${c.nombre} para seguir.`), B('Abrir su chat', () => ir(A.clave), 'p')];
         return [alerta, A.borrador ? nota('am', 'Ya había un borrador en este chat', 'No lo toqué. Si elegís un mensaje, lo reemplaza.') : A.puse ? nota('', 'El mensaje está listo', 'Revisalo y apretá Enter para mandarlo.') : nota('', 'Escribí tu respuesta', 'Cuando la mandes, queda anotado.'), U.aviso ? nota('er', U.aviso) : null,
-          el('div', { class: 'sub' }, 'Chat abierto: ', el('b', {}, M.titulo)), bloque('Cambiar el mensaje', el('div', { class: 'chips' }, Object.keys(MSJ).map(k => el('button', { type: 'button', class: 'ch', 'aria-pressed': String(A.puse === t[k]), on: () => escribir(t[k], true) }, MSJ[k][0])))), ficha(c), B('Ya lo mandé', () => registrado(), 's')];
+          bloque('Usar otro mensaje', el('div', { class: 'chips' }, Object.keys(MSJ).map(k => el('button', { type: 'button', class: 'ch', 'aria-pressed': String(A.puse === t[k]), on: () => escribir(t[k], true) }, MSJ[k][0])))), ficha(c), link('Ya lo mandé y no lo anotó', () => registrado(), 'so')];
       }
-      if (p === 'enviado') { const v = proxima(A.desde || hoy()); return [A.espera ? A.msj ? nota('', 'Te contestó', `«${String(A.msj).slice(0, 220)}»`) : nota('am', 'Todavía no contestó', `Le escribimos ${cuando(A.desde)}. Si no pide, le toca de nuevo ${v <= hoy() ? 'hoy' : 'el ' + larga(v)}.`) : nota('ok', 'Le escribí', `Si no pide, le toca de nuevo ${v <= hoy() ? 'hoy' : 'el ' + larga(v)}.`), anotado(), respuestas(), ficha(c)]; }
-      if (p === 'dia') return dias();
+      if (p === 'enviado') {
+        const v = proxima(A.desde || hoy()), toca = v <= hoy() ? 'hoy' : 'el ' + larga(v);
+        if (!A.espera) return [nota('ok', 'Mensaje enviado', `No hace falta esperar: seguí con el próximo. Cuando conteste, lo anotás desde «Esperando respuesta». Si no pide, le toca de nuevo ${toca}.`), anotado(), U.resp ? respuestas() : link('Ya me contestó', () => { U.resp = true; pintar(); }, 'so'), ficha(c)];
+        return [A.msj ? el('div', { class: 'n' }, el('b', {}, 'Te contestó'), burbuja(A.msj)) : nota('am', 'Todavía no contestó', `Le escribimos ${cuando(A.desde)}. Si no pide, le toca de nuevo ${toca}.`), anotado(), respuestas(), ficha(c)];
+      }
+      if (p === 'motivo') return motivo();
       if (p === 'pedido') {
-        const u = mensajes().filter(m => !m.mio).pop(), ta = el('textarea', { 'aria-label': 'Qué pidió', maxlength: '2000' }, U.pedido || A.msj || (enSuChat() && u && u.fecha === hoy() ? u.texto : '')), er = el('div', { class: 'sub', role: 'alert' });
+        const u = mensajes().filter(m => !m.mio).pop(), ta = el('textarea', { class: 'al', 'aria-label': 'Qué pidió', maxlength: '2000' }, U.pedido || A.msj || (enSuChat() && u && u.fecha === hoy() ? u.texto : '')), er = el('div', { class: 'sub', role: 'alert' });
         ta.addEventListener('input', () => { U.pedido = ta.value; });
         const ok = B('Pasar para cargar', () => { const v = ta.value.trim(); if (!v || ['Audio', 'Foto o archivo', 'Emoji o sticker'].includes(v)) { er.textContent = 'Escribí qué pidió.'; return ta.focus(); } ok.disabled = true; const o = anotar({ tipo: 'pedido', clave: A.clave, nombre: c.nombre, texto: v, idPedido: 'pac_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8), desde: Date.now() + 6000 }); U.pedido = ''; hecho(A.clave, 'Pedido pasado para cargar'); paso('fin', { op: o.id, texto: 'Pedido pasado para cargar' }); }, 'p');
-        return [bloque('Pasar a «Pedidos para cargar»', ta, er, el('div', { class: 'sub' }, 'Lo carga una persona en Marcial. La extensión no crea el pedido.')), el('div', { class: 'op' }, ok, B('Volver', () => paso(A.antes)))];
+        return [bloque('Pasar a «Pedidos para cargar»', ta, er, el('div', { class: 'sub' }, 'Lo carga una persona en Marcial. La extensión no crea el pedido.')), ok, link('Volver', () => paso(A.antes), 'so')];
       }
       return [nota('ok', A.texto || 'Listo', 'Listo por hoy.'), anotado(), ficha(c)];
     }
@@ -556,12 +601,17 @@
       if (auto && foco) return;
       const hay = !!(A || U.aviso) && !U.plegado; correr(hay);
       if (!A && !U.aviso && !l) return raiz.replaceChildren();
-      if (!hay) return raiz.replaceChildren(el('button', { type: 'button', class: 'sol', on: () => { U.plegado = false; if (!A) siguiente(); else pintar(); } }, 'Seguimiento'));
+      if (!hay) return raiz.replaceChildren(el('button', { type: 'button', class: 'sol' + (oscuro() ? ' osc' : ''), on: () => { U.plegado = false; if (!A) siguiente(); else pintar(); } }, 'Seguimiento'));
       const quedan = l ? pendientes().length : 0, cerrado = A && ['enviado', 'fin'].includes(A.paso);
       const otros = !!proximo(A && A.clave);
-      raiz.replaceChildren(el('div', { class: 'panel', role: 'complementary', 'aria-label': 'Seguimiento Marcial' },
-        el('div', { class: 'cab' }, 'Seguimiento', el('span', {}, `Quedan ${quedan}`), el('button', { type: 'button', 'aria-label': 'Ocultar panel', on: () => { U.plegado = true; pintar(); } }, '✕')),
-        el('div', { class: 'cu' }, !A ? final() : !c ? nota('am', 'Este cliente ya no está en la lista', 'Actualizá la agenda en Marcial.') : [A.cambio && !cerrado ? nota('ok', `Terminaste con «${nomGrupo(A.cambio[0])}»`, `Ahora sigue «${nomGrupo(A.cambio[1])}».`) : null, el('div', {}, el('h2', {}, c.nombre), el('span', { class: 'pill' }, c.etiqueta), el('div', { class: 'sub' }, c.motivo)), cuerpo(c), cerrado && !otros ? final() : null]),
+      const hechos = Object.keys(dia().hecho).length, yaAbrio = A && A.tel && !['revisando', 'abriendo', 'numero', 'nochat', 'sinmarcial'].includes(A.paso);
+      const avance = el('i'); avance.style.width = `${Math.round(100 * hechos / Math.max(1, hechos + quedan))}%`;
+      if (!A || A.paso !== 'numero') U.llenar = null;
+      raiz.replaceChildren(el('div', { class: 'panel' + (oscuro() ? ' osc' : ''), role: 'complementary', 'aria-label': 'Seguimiento Marcial' },
+        el('div', { class: 'cab' }, el('b', {}, quedan ? `${quedan === 1 ? 'Queda 1 cliente' : `Quedan ${quedan} clientes`}` : 'Seguimiento'), el('button', { type: 'button', 'aria-label': 'Ocultar panel', on: () => { U.plegado = true; pintar(); } }, '✕')),
+        el('div', { class: 'bar' }, avance),
+        el('div', { class: 'cu' }, !A ? final() : !c ? A.paso === 'fin' ? nota('ok', A.texto, 'Ya quedó anotado en Marcial.') : nota('am', 'Este cliente ya no está en la lista', 'Actualizá la agenda en Marcial.') : [A.cambio && !cerrado ? nota('ok', `Terminaste con «${nomGrupo(A.cambio[0])}»`, `Ahora sigue «${nomGrupo(A.cambio[1])}».`) : null,
+          el('div', {}, el('h2', {}, c.nombre), el('div', { class: 'sub' }, `${c.etiqueta} · ${c.motivo}`), yaAbrio ? el('div', { class: 'wa' }, el('span', {}, `${A.vin ? 'Vinculado con' : 'WhatsApp:'} ${M.titulo || ''} `, el('span', { class: 'te' }, telVer(A.tel))), cerrado ? null : link('Cambiar', cambiarNumero)) : null), cuerpo(c), cerrado && !otros ? final() : null]),
         el('div', { class: 'pie' }, B(cerrado || !A ? 'Siguiente' : 'Saltear por ahora', siguiente, cerrado ? 'p' : '', !otros && (cerrado || !A)))));
     }
 
@@ -569,7 +619,7 @@
     function tomar(a) { if (!a || Date.now() - a.ts > 90000 || (leer('visto', {}) || {}).id === a.id) return false; poner('visto', { id: a.id }); try { window.focus(); } catch (e) { /* la persona cambia de pestaña */ } poner('salteados', { fecha: hoy(), claves: [] }); limpiarYseguir(() => ir(a.clave)); return true; }
     GM_addValueChangeListener('abrir', (k, v, a) => tomar(a));
     ['lista', 'dia', 'grupo'].forEach(k => GM_addValueChangeListener(k, () => pintar(true)));
-    setInterval(() => { mirarEnvio(); if (A && A.fecha !== hoy()) { A = null; guardar(); pintar(); } }, 700);
+    setInterval(() => { mirarEnvio(); if (U.llenar && titulo() !== U.visto) { U.visto = titulo(); U.llenar(); } if (A && A.fecha !== hoy()) { A = null; guardar(); pintar(); } }, 700);
     setInterval(() => { if (A && A.op && ['enviado', 'fin'].includes(A.paso)) pintar(true); }, 2000);
     if (!tomar(leer('abrir', null))) {
       if (A && A.paso === 'abriendo' && Date.now() - A.ts < 90000) alAbrir();
