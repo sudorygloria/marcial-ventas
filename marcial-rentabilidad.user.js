@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Marcial – Rentabilidad Dubix
 // @namespace    https://github.com/oscarbiach
-// @version      2.18.1
+// @version      2.18.2
 // @description  Marcial Ventas · Rentabilidad, acuerdos por cliente, sugerencias y controles de venta en Dubix.
 // @match        https://app.dubix.com.ar/*
 // @match        https://oscarbiach.github.io/marcial-pedidos/*
@@ -30431,7 +30431,7 @@ showBadges(result.items,usable);
 const eye=shadow.querySelector('#eye'),min=shadow.querySelector('#min');
 eye.title=privateView?'Mostrar la ganancia':'Ocultar la ganancia';eye.setAttribute('aria-pressed',String(privateView));shadow.querySelector('#slash').style.display=privateView?'':'none';
 min.textContent=collapsed?'+':'−';min.title=collapsed?'Expandir':'Minimizar';
-const panel=privateView?{}:assistant(order,result,!stale&&!settings.syncError);
+const panel=assistant(order,result,!stale&&!settings.syncError);
 const goal=result.revenue>0?result.items.reduce((s,i)=>s+(Number.isFinite(i.cost)?i.revenue*minFor(i.code):0),0)/result.revenue:margin.general;
 const tone=i=>C.status(i.profit,i.margin,i===result?goal-0.005:minFor(i.code)-0.005),cls=valid?tone(result):'unknown';
 const issued=issuedSale();if(issued)learnPrices(order,issued);
@@ -30452,7 +30452,7 @@ else if(order.rows.length||watch){
  }
  if(prefs.checks)items.yellow.push(...priceNotices(order,result,sold,usable));
  if(uncosted.length&&!stale)items.yellow.push({name:uncosted.length===1?'1 producto sin costo':uncosted.length+' productos sin costo',text:(uncosted.length===1?'No entra':'No entran')+' en la ganancia mostrada.',key:'',list:uncosted});
- if(panel.alerts?.length)items.yellow.push({name:'Control de errores',text:panel.alerts.length===1?'Hay 1 aviso más abajo.':'Hay '+panel.alerts.length+' avisos más abajo.',key:''});
+ if(panel.alerts?.length)items.yellow.push({name:'Control de errores',text:privateView?'':panel.alerts.length===1?'Hay 1 aviso más abajo.':'Hay '+panel.alerts.length+' avisos más abajo.',key:'',list:privateView?panel.alerts:undefined});
  check=reviewHtml(items,collapsed);
 }
 let html='<div class="small">'+(partial?'<b class="orange">Ganancia parcial · '+result.known+'/'+order.rows.length+' renglones</b>':'Ganancia bruta · con IVA')+'</div><div class="value"><span class="big">'+(privateView?'$ •••••':valid?ars(result.profit):'—')+'</span><span class="pill '+cls+'">'+(valid?pct(result.margin):'—')+'</span></div>';
