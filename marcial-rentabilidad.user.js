@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Marcial – Rentabilidad Dubix
 // @namespace    https://github.com/oscarbiach
-// @version      2.18.2
-// @description  Marcial Ventas · Rentabilidad, acuerdos por cliente, sugerencias y controles de venta en Dubix.
+// @version      2.19.0
+// @description  Marcial Ventas · Rentabilidad, acuerdos por cliente, sugerencias y controles de venta en Dubix. Aviso al cliente cuando sale el reparto.
 // @match        https://app.dubix.com.ar/*
 // @match        https://oscarbiach.github.io/marcial-pedidos/*
 // @run-at       document-idle
@@ -12,6 +12,10 @@
 // @grant        GM_listValues
 // @grant        GM_xmlhttpRequest
 // @grant        GM_registerMenuCommand
+// @grant        GM_addValueChangeListener
+// @grant        GM_removeValueChangeListener
+// @grant        GM_notification
+// @grant        GM_openInTab
 // @connect      docs.google.com
 // @connect      googleusercontent.com
 // @connect      accounts.google.com
@@ -849,9 +853,255 @@ function attachCards(){
 let running;
 const CACHE='marcial.catalog.v2';
 const SHEET='marcial.sheet';
-if(typeof location!=='undefined'&&location.hostname==='oscarbiach.github.io'){
- attachCards();setInterval(attachCards,850);return;
+// ── Aviso al cliente cuando sale el reparto ──
+// La base dice a quién le toca al iniciar el reparto y con cada entrega. Un clic abre su chat con el mensaje escrito: el Enter lo da siempre una persona.
+// En cada PC atiende una sola pestaña de Marcial: lee una vez al abrir, escucha los avisos en vivo y habla con la base. Dubix y las demás solo muestran.
+// No hay ninguna consulta que se repita cada cierto tiempo. El chat lo abre y lo escribe la extensión Seguimiento; si no está, se abre WhatsApp con el texto puesto.
+function avisoReparto(enMarcial){
+ const K='marcial.aviso.',leer=(k,d)=>GM_getValue(K+k,d),poner=(k,v)=>GM_setValue(K+k,v);
+ const id=()=>crypto.randomUUID();
+ const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+ const hora=t=>new Date(t).toLocaleTimeString('es-AR',{hour:'2-digit',minute:'2-digit',hour12:false,timeZone:'America/Argentina/Buenos_Aires'});
+ const logo='<svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#66ebba" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M2 18l7-8 5 4 8-10m-8 0h8v8"/></svg>';
+ const VIVO=180000;
+ // Le pide algo a la pestaña de Marcial que atiende. Si no contesta es que no hay ninguna abierta.
+ function pedir(x,ms=3000){
+  const o={...x,id:id(),ts:Date.now()};
+  return new Promise(ok=>{
+   const fin=v=>{clearTimeout(t);GM_removeValueChangeListener(oye);ok(v)};
+   const oye=GM_addValueChangeListener(K+'resp',(k,a,v)=>{if(v?.id!==o.id)return;if(v.espera){clearTimeout(t);t=setTimeout(()=>fin({error:'Marcial tardó demasiado. Probá de nuevo.'}),20000)}else fin(v)});
+   let t=setTimeout(()=>fin({error:'Abrí Marcial en otra pestaña de esta PC y entrá con tu usuario.'}),ms);
+   poner('orden',o);
+  });
+ }
+
+ // ═══ La pestaña de Marcial que atiende ═══
+ function atender(){
+  let equipo=leer('equipo','');if(!equipo)poner('equipo',equipo=id());
+  const filas=new Map(),fallas=new Map(),tomando=new Set(),pend=new Map();
+  let usuario='',desfase=0,relojes=[],recibio=false,enCalle=false;const sueltos=new Map();
+  const ahora=()=>Date.now()+desfase,ocultos=()=>leer('ocultos',[]),marca=a=>a.id+'|'+a.creado_en,vez=a=>Date.parse(a.creado_en);
+  const TOPE=20*60000,sinSeg=()=>leer('sinseg',[]);
+  const ev='mv-aviso-'+id();
+  // El resto de la extensión no ve la conexión de Marcial: se le pide a la propia página, solo para estas funciones.
+  const PAGINA=`(()=>{
+   const ev=document.currentScript.dataset.ev;let canal=null,quien='',leido=0,espera=0;
+   const di=x=>document.dispatchEvent(new CustomEvent(ev+'-sale',{detail:JSON.stringify(x)}));
+   const rpc=async(f,p)=>{try{const {data,error,status}=await sb.rpc(f,p||{});return {data,error:error?{m:error.message,c:error.code||'',s:status}:null}}catch(e){return {error:{m:String(e&&e.message||e),c:'',s:0}}}};
+   const cortar=()=>{clearTimeout(espera);if(canal){const c=canal;canal=null;sb.removeChannel(c)}};
+   const leer=async()=>{const q=quien,r=await rpc('aviso_reparto_leer');if(q!==quien)return;di({t:'leido',...r});if(r.error&&[404,403].includes(r.error.s)||r.data&&!r.data.ve)cortar()};
+   // Al abrir y cada vez que vuelve la conexión, como mucho una lectura cada 30 segundos.
+   const releer=()=>{clearTimeout(espera);const falta=leido+30000-Date.now();if(falta>0){espera=setTimeout(releer,falta);return}leido=Date.now();leer()};
+   const mirar=()=>{let q='';try{q=state.pin==='ok'&&state.who||''}catch{}
+    if(q===quien)return;quien=q;cortar();leido=0;di({t:'quien',quien});
+    if(q)canal=sb.channel('reparto-avisos').on('postgres_changes',{event:'*',schema:'public',table:'reparto_avisos'},m=>{if(m.new&&m.new.id)di({t:'fila',fila:m.new})}).subscribe(s=>{if(s==='SUBSCRIBED'&&canal)releer()})};
+   document.addEventListener(ev+'-entra',async e=>{const x=JSON.parse(e.detail);if(/^aviso_reparto_(lista|tomar|cerrar)$/.test(x.f))di({t:'rpc',n:x.n,...await rpc(x.f,x.p)})});
+   setInterval(mirar,2000);mirar();
+  })();`;
+  const rpc=(f,p)=>new Promise(ok=>{const n=id();pend.set(n,ok);document.dispatchEvent(new CustomEvent(ev+'-entra',{detail:JSON.stringify({n,f,p})}))});
+  const dicho=e=>!e.s||e.s>=500?'No hay conexión con Marcial. Probá de nuevo.':e.s===404?'La base todavía no tiene los avisos de reparto.':e.m;
+  const aWa=x=>{recibio=false;document.dispatchEvent(new CustomEvent('marcial-aviso:a-wa',{detail:JSON.stringify(x)}));return recibio};
+
+  // Qué se muestra ahora. Lo que depende de la hora se vuelve a calcular con un reloj propio, sin consultar.
+  function publicar(){
+   for(const r of relojes)clearTimeout(r);relojes=[];
+   const t=ahora(),oc=new Set(ocultos()),carteles=[],luego=ms=>{if(ms>0&&ms<864e5)relojes.push(setTimeout(publicar,ms+60))};
+   for(const [k,a] of filas)if(t-Math.max(vez(a),a.tomado_en?Date.parse(a.tomado_en):0,a.cambio||0)>2*3600000)filas.delete(k);
+   for(const a of filas.values()){
+    const x={id:a.id,viaje:a.viaje,pedido:a.pedido,cliente:a.cliente,pos:a.pos,total:a.total,desde:a.desde,numeros:a.numeros,nombre:a.viaje_nombre,por:a.tomado_por,falla:fallas.get(a.viaje+a.pedido)||''};
+    const poco=ms=>{const q=(a.cambio||0)+ms-Date.now();luego(q);return q>0},mia=a.equipo===equipo;
+    if(a.estado==='pendiente'&&a.proxima){
+     const m=Date.parse(a.mostrar_desde);if(t<m){luego(m-t);continue}
+     if(t>m+TOPE||oc.has(marca(a)))continue;
+     luego(m+TOPE-t);a.vista=true;carteles.push({...x,modo:tomando.has(a.viaje+a.pedido)?'yendo':'nuevo',m});avisarWindows(a);
+    }else if(a.estado==='tomado'&&mia)carteles.push({...x,modo:sinSeg().includes(a.id)?'pregunta':'escrito'});
+    else if(a.estado==='tomado'&&a.vista&&poco(8000))carteles.push({...x,modo:'otro'});
+    else if(a.estado==='enviado'&&(mia||a.vista)&&poco(5000))carteles.push({...x,modo:'enviado',mia});
+    else if(a.estado==='cancelado'&&a.vista&&a.motivo==='El reparto ya llegó'&&poco(8000))carteles.push({...x,modo:'llego'});
+   }
+   const e={vivo:Date.now(),usuario,hay:!!usuario&&(enCalle||filas.size>0),carteles,equipo,filas:[...filas.values()].map(a=>({id:a.id,viaje:a.viaje,cliente:a.cliente,estado:a.estado,por:a.tomado_por,equipo:a.equipo,tomado_en:a.tomado_en,enviado_en:a.enviado_en}))};
+   poner('estado',e);aWa({t:'estado',vivo:e.vivo,hay:e.hay,carteles});
+  }
+  function fila(a){
+   const v=filas.get(a.id),igual=v&&v.creado_en===a.creado_en;if(igual){a.vista=v.vista;a.avisada=v.avisada}
+   a.cambio=igual&&v.estado===a.estado?v.cambio:Date.now();filas.set(a.id,a);
+   if(a.estado==='pendiente'&&sueltos.get(a.id)>Date.now())ocultar(a);   // esta PC dijo que no lo mandaba: que siga ofrecido en las otras
+   if(v?.estado==='pendiente'&&a.estado!=='pendiente')cerrarWindows(a);
+  }
+
+  // Notificación de Windows: solo si en ninguna pantalla de esta PC alguien tiene el cartel adelante.
+  const notificados=()=>leer('notificados',[]);
+  function avisarWindows(a){
+   const m=marca(a);if(typeof GM_notification!=='function'||notificados().includes(m))return;
+   poner('notificados',notificados().concat(m).slice(-40));
+   setTimeout(()=>{
+    const y=filas.get(a.id);if(!y||y.estado!=='pendiente'||marca(y)!==m||leer('visto','')===m)return;
+    y.avisada=true;
+    GM_notification({title:'El reparto va para '+a.cliente,text:'Parada '+a.pos+' de '+a.total+'. '+(a.numeros?'Tocá acá para avisarle por WhatsApp.':'Falta vincular su WhatsApp. Tocá acá para elegirlo.'),tag:'aviso-'+a.id,timeout:TOPE,onclick:()=>desdeWindows(y),ondone:()=>{y.avisada=false;const z=filas.get(y.id);if(z)z.avisada=false}});
+   },1500);
+  }
+  function cerrarWindows(a){
+   if(!a.avisada||a.equipo===equipo)return;a.avisada=false;
+   GM_notification({title:a.cliente,text:a.estado==='enviado'?'Ya se le avisó.':a.estado==='tomado'?'Lo está avisando '+a.tomado_por+'.':'Ya no hace falta avisarle.',tag:'aviso-'+a.id,silent:true,timeout:4000});
+  }
+
+  async function desdeWindows(a){const r=await tomar(a.viaje,a.pedido);if(r.error)GM_notification({title:a.cliente,text:r.error,tag:'aviso-'+a.id,timeout:8000})}
+
+  async function tomar(viaje,pedido){
+   const k=viaje+pedido;if(tomando.has(k))return {};tomando.add(k);fallas.delete(k);publicar();
+   try{
+    const r=await rpc('aviso_reparto_tomar',{p_viaje:viaje,p_pedido:pedido,p_equipo:equipo});
+    if(r.error){const m=dicho(r.error);fallas.set(k,m);return {error:m}}
+    const {ok,aviso,texto,telefonos}=r.data;aviso.vista=true;fila(aviso);filas.get(aviso.id).vista=true;
+    if(!ok)return {error:aviso.estado==='enviado'?'Ya le avisó '+aviso.tomado_por+'.':'Lo está avisando '+aviso.tomado_por+'.'};
+    if(aWa({t:'abrir',aviso:{id:aviso.id,cliente:aviso.cliente,pos:aviso.pos,total:aviso.total,nombre:aviso.viaje_nombre},texto,telefonos}))poner('sinseg',sinSeg().filter(x=>x!==aviso.id));
+    else if(telefonos.length){
+     poner('sinseg',sinSeg().filter(x=>x!==aviso.id).concat(aviso.id).slice(-20));
+     GM_openInTab('https://web.whatsapp.com/send?phone='+encodeURIComponent(telefonos[0].tel)+'&text='+encodeURIComponent(texto),{active:true});
+    }else{await cerrar(aviso.id,'soltar');const m='Falta vincular su WhatsApp en Marcial.';fallas.set(k,m);return {error:m}}
+    return {ok:true};
+   }finally{tomando.delete(k);publicar()}
+  }
+  async function cerrar(idAviso,estado){
+   if(estado==='soltar')sueltos.set(idAviso,Date.now()+15000);
+   const r=await rpc('aviso_reparto_cerrar',{p_id:idAviso,p_equipo:equipo,p_estado:estado});
+   if(r.error)return {error:dicho(r.error),basta:r.error.s>=400&&r.error.s<500&&r.error.s!==401};
+   if(r.data?.id)fila(r.data);publicar();return {ok:true};
+  }
+  const ocultar=a=>poner('ocultos',ocultos().concat(marca(a)).slice(-60));
+
+  const hacer={
+   tomar:o=>tomar(o.viaje,o.pedido),
+   cerrar:o=>cerrar(o.aviso,o.estado),
+   ocultar:o=>{const a=filas.get(o.aviso);if(a){ocultar(a);publicar()}return {ok:true}},
+   ver:o=>{const a=filas.get(o.aviso);return a?tomar(a.viaje,a.pedido):{}},
+   lista:async()=>{const r=await rpc('aviso_reparto_lista');if(r.error)return {error:dicho(r.error)};enCalle=r.data.length>0;if(!enCalle)filas.clear();publicar();return {viajes:r.data}}
+  };
+  document.addEventListener(ev+'-sale',e=>{
+   const m=JSON.parse(e.detail);
+   if(m.t==='rpc'){pend.get(m.n)?.(m);pend.delete(m.n);return}
+   if(m.t==='quien'){usuario=m.quien;enCalle=false;filas.clear();fallas.clear()}
+   if(m.t==='leido'){if(!m.data?.ve)return;desfase=Date.parse(m.data.ahora)-Date.now();enCalle=m.data.en_calle;
+    // Lo que ya no figura cambió mientras no había conexión.
+    const hay=new Set(m.data.avisos.map(a=>a.id));for(const [k,a] of filas)if(['pendiente','tomado'].includes(a.estado)&&!hay.has(k))filas.delete(k);
+    m.data.avisos.forEach(fila)}
+   if(m.t==='fila')fila(m.fila);
+   publicar();
+  });
+  GM_addValueChangeListener(K+'orden',async(k,v,o)=>{
+   if(!o||!hacer[o.t]||Date.now()-o.ts>10000)return;
+   if(!usuario)return poner('resp',{id:o.id,error:'Entrá a Marcial con tu usuario.'});
+   poner('resp',{id:o.id,espera:true});poner('resp',{id:o.id,...await hacer[o.t](o)});
+  });
+  GM_addValueChangeListener(K+'mira',(k,v,o)=>{const a=filas.get(o?.aviso);if(a)poner('visto',marca(a))});
+  // Lo que cuenta Seguimiento desde WhatsApp Web, en esta misma página.
+  document.addEventListener('marcial-aviso:de-wa',async e=>{
+   const m=JSON.parse(e.detail);
+   if(m.t==='recibido')recibio=true;
+   if(m.t==='hola')publicar();
+   if(m.t==='visto'){const a=filas.get(m.aviso);if(a)poner('visto',marca(a))}
+   if(m.t==='tomar'&&usuario)tomar(m.viaje,m.pedido);
+   if(m.t==='ocultar')hacer.ocultar(m);
+   if(m.t==='cerrar'&&usuario){const r=await cerrar(m.aviso,m.estado);aWa(r.ok?{t:'hecho',op:m.op}:{t:'falla',op:m.op,basta:!!r.basta})}
+  });
+  const s=document.createElement('script');s.dataset.ev=ev;s.textContent=PAGINA;document.documentElement.append(s);s.remove();
+  // Latido de esta PC: si se cierra Marcial, los carteles de Dubix y WhatsApp desaparecen solos. No consulta nada.
+  // Al cerrar esta pestaña, los carteles se van también de Dubix y de WhatsApp Web. Si hay otra de Marcial, los vuelve a poner ella.
+  addEventListener('pagehide',()=>{poner('estado',null);aWa({t:'estado',vivo:0,hay:false,carteles:[]})});addEventListener('pageshow',e=>{if(e.persisted)publicar()});
+  setInterval(()=>{const e=leer('estado',null);if(usuario&&e?.hay){e.vivo=Date.now();poner('estado',e);aWa({t:'vivo',vivo:e.vivo})}},30000);
+ }
+
+ // ═══ Lo que se ve, en Marcial y en Dubix ═══
+ const caja=document.createElement('div');caja.id='marcial-aviso-reparto';
+ caja.style.cssText='position:fixed;right:18px;top:'+(enMarcial?76:18)+'px;z-index:2147483641;';
+ const raiz=caja.attachShadow({mode:'open'});
+ raiz.innerHTML=`<style>:host{font:13px/1.45 system-ui,"Segoe UI",Arial,sans-serif;color:#f5faff}@media print{:host{display:none!important}}*{box-sizing:border-box}p{margin:0}
+  #c{display:grid;gap:10px;justify-items:end}section{width:345px;max-width:calc(100vw - 28px);background:radial-gradient(ellipse at top right,#234f80,transparent 54%),linear-gradient(145deg,#102f55,#091f3e);border:1px solid #ffffff2b;border-radius:22px;box-shadow:0 15px 40px #081d4166;overflow:hidden}
+  header{display:flex;align-items:center;gap:8px;padding:13px 14px 5px 16px;font:750 11px/1.4 system-ui;letter-spacing:1.3px}header span{flex:1}button{cursor:pointer;border:0;border-radius:10px;font:600 13.5px system-ui;color:inherit;background:#ffffff1c;padding:10px 13px;min-height:40px}button:hover:not(:disabled){background:#ffffff33}button:disabled{opacity:.55;cursor:default}button:focus-visible{outline:3px solid #8ec0f5;outline-offset:2px}
+  .x{width:30px;min-height:30px;height:30px;padding:0;font-size:18px;line-height:1}.in{padding:4px 17px 16px}.su{color:#bbcee5}.cl{font-size:23px;font-weight:720;letter-spacing:-.4px;line-height:1.25;overflow-wrap:anywhere}.ve{color:#92ffdb;font-weight:600;font-size:14px;margin-top:4px}.am{color:#ffc277;font-weight:600;margin-top:5px}
+  .bt{display:flex;gap:8px;margin-top:13px}.bt .ok{flex:1;background:#66ebba;color:#06291d;font-weight:700}.bt .ok:hover:not(:disabled){background:#86f3cb}.li{margin-top:12px;border-top:1px solid #ffffff21;padding-top:6px}.li button{background:none;color:#92ffdb;font-size:12.5px;padding:6px 0;min-height:30px}.li button:hover{text-decoration:underline;background:none}
+  #p{position:fixed;right:0;top:38vh;writing-mode:vertical-rl;background:#102f55;border-radius:11px 0 0 11px;padding:15px 8px;min-height:0;font-size:13px;box-shadow:0 4px 14px #081d4144}#p:hover{background:#1c4674}
+  dialog{border:0;padding:0;border-radius:18px;width:620px;max-width:94vw;max-height:86vh;color:#153059;background:#fff;box-shadow:0 16px 60px #081d4155;font:14px/1.45 system-ui,"Segoe UI",Arial,sans-serif;overflow:hidden}dialog[open]{display:flex;flex-direction:column}dialog::backdrop{background:#081d4166}
+  dialog header{color:#f5faff;background:linear-gradient(145deg,#1b436f,#091f3e);padding:11px 12px 11px 18px;flex:none}dialog main{overflow:auto;padding:4px 22px 18px}h3{font-size:14px;margin:16px 0 4px;color:#50657a}ol{list-style:none;margin:0;padding:0}li{display:flex;align-items:center;gap:14px;padding:12px 0;border-top:1px solid #e6edf4}li>i{font:700 13px system-ui;width:26px;height:26px;border-radius:50%;background:#e7eff8;display:grid;place-items:center;flex:none}li div{flex:1;min-width:0;overflow-wrap:anywhere}li b{font-size:16px}li p{color:#50657a}li.va{background:#eef8f4;margin:0 -22px;padding:12px 22px}li .g{color:#0b6b41;font-weight:600}li .a{color:#8a5300}
+  dialog main button{background:#e7eff8;color:#173b64}dialog main button:hover:not(:disabled){background:#d6e3f1}dialog main .ok{background:#006957;color:#fff}dialog main .ok:hover:not(:disabled){background:#00806a}.er{color:#9b1c1c;font-weight:600;padding:10px 0 0}.va0{padding:26px 0;color:#50657a;text-align:center}</style><div id="c" role="status" aria-live="polite"></div>`;
+ const pila=raiz.querySelector('#c');let pintado='',lista=null;
+ const vivo=()=>{const e=leer('estado',null);return e&&Date.now()-e.vivo<VIVO?e:null};
+ const boton=(op,t,a,cls='')=>`<button type="button" data-op="${op}" data-a="${esc(a.id)}" class="${cls}">${t}</button>`;
+ function cartel(a){
+  const cab=`<header>${logo}<span>AVISO DE REPARTO</span>${['nuevo','yendo'].includes(a.modo)?boton('ocultar','✕',a,'x').replace('<button','<button aria-label="Cerrar este aviso"'):''}</header>`;
+  const cl=`<p class="cl">${esc(a.cliente)}</p>`,mal=a.falla?`<p class="am">${esc(a.falla)}</p>`:'',ver='<p class="li"><button type="button" data-op="lista">Ver todo el viaje</button></p>';
+  const c={
+   nuevo:()=>`<p class="su">El reparto va para</p>${cl}<p class="su">Parada ${a.pos} de ${a.total}${a.desde?' · salió recién de '+esc(a.desde):' · recién sale el reparto'}</p>${a.numeros?'':'<p class="am">Falta vincular su WhatsApp</p>'}${mal}<p class="bt">${boton('tomar',a.numeros?'Avisar por WhatsApp':'Elegir su número',a,'ok')}${boton('ocultar','Ahora no',a)}</p>${ver}`,
+   yendo:()=>`<p class="su">El reparto va para</p>${cl}<p class="ve">Abriendo su chat…</p>`,
+   escrito:()=>`${cl}<p class="ve">El mensaje está escrito en WhatsApp</p><p class="su">Falta que aprietes Enter. Cuando salga, queda anotado solo.</p>${mal}<p class="bt">${boton('ver','Ir al chat',a,'ok')}${boton('soltar','No lo mandé',a)}</p>`,
+   pregunta:()=>`${cl}<p class="ve">Se abrió WhatsApp con el mensaje</p><p class="su">Apretá Enter ahí. ¿Lo mandaste?</p>${mal}<p class="bt">${boton('enviado','Sí, lo mandé',a,'ok')}${boton('soltar','No lo mandé',a)}</p>`,
+   otro:()=>`${cl}<p class="ve">Lo está avisando ${esc(a.por)}</p><p class="su">No hace falta que hagas nada. Se cierra solo.</p>`,
+   enviado:()=>`${cl}<p class="ve">${a.mia?'Listo, ya está avisado':'Ya le avisó '+esc(a.por)}</p>`,
+   llego:()=>`${cl}<p class="ve">El reparto ya llegó</p><p class="su">No hace falta avisarle.</p>`
+  }[a.modo];
+  return c?`<section>${cab}<div class="in">${c()}</div></section>`:'';
+ }
+ const alFrente=()=>!document.hidden&&document.hasFocus();
+ function pintar(){
+  const e=vivo(),cs=(e?.carteles||[]).slice(-3).reverse(),h=innerWidth<620?'':cs.map(cartel).join('')||(e?.hay?'<button type="button" id="p" data-op="lista">Avisos de reparto</button>':'');
+  if(h&&!caja.isConnected)document.body.append(caja);
+  if(h!==pintado){pintado=h;const foco=raiz.activeElement?.dataset;pila.innerHTML=h;if(foco?.op)pila.querySelector(`[data-op="${foco.op}"][data-a="${foco.a||''}"]`)?.focus()}
+  const n=cs.find(a=>a.modo==='nuevo');if(h&&n&&alFrente())pedirVisto(n.id);
+  if(lista)lista.pintar();
+ }
+ // Si el cartel ya está a la vista de alguien, no hace falta la notificación de Windows.
+ let ultVisto='';const pedirVisto=a=>{if(ultVisto===a)return;ultVisto=a;setTimeout(()=>{ultVisto=''},30000);poner('mira',{aviso:a,ts:Date.now()})};
+ raiz.addEventListener('click',async e=>{
+  const b=e.target.closest('[data-op]');if(!b||!e.isTrusted||b.disabled)return;
+  const op=b.dataset.op,a=vivo()?.carteles.find(x=>x.id===b.dataset.a);
+  if(op==='lista')return verLista();if(!a)return pintar();
+  for(const x of b.parentElement.querySelectorAll('button'))x.disabled=true;
+  const r=await pedir(op==='tomar'?{t:'tomar',viaje:a.viaje,pedido:a.pedido}:op==='ocultar'||op==='ver'?{t:op,aviso:a.id}:{t:'cerrar',aviso:a.id,estado:op});
+  pintado='';pintar();
+  if(r.error){const s=pila.querySelector(`[data-a="${a.id}"]`)?.closest('.in');if(s&&!s.querySelector('.am.f')&&!s.textContent.includes(r.error)){const p=document.createElement('p');p.className='am f';p.textContent=r.error;s.querySelector('.bt').before(p)}}
+ });
+ for(const t of ['pointerdown','mousedown','keydown','keyup','dblclick'])caja.addEventListener(t,e=>e.stopPropagation());
+
+ // La lista de todo el viaje: se consulta al abrirla o al tocar Actualizar. Los avisos que cambian se ven solos.
+ function verLista(){
+  if(lista)return;
+  const d=document.createElement('dialog');d.setAttribute('aria-label','Avisos del viaje');
+  d.innerHTML=`<header>${logo}<span>AVISOS DEL VIAJE</span><button type="button" data-l="act" style="min-height:30px;padding:5px 11px">Actualizar</button><button type="button" class="x" data-l="fin" aria-label="Cerrar">✕</button></header><main><p class="va0">Cargando…</p></main>`;
+  const m=d.querySelector('main');let viajes=null,error='',trabaja=false;
+  const est=(v,p)=>{
+   const e=vivo(),f=e?.filas.find(x=>x.viaje===v.viaje&&x.cliente===p.cliente),a=f||p.aviso,mia=a&&a.equipo&&a.equipo===e?.equipo;
+   const av=a?.estado==='enviado'?`Avisado ${hora(a.enviado_en)}${a.por?' por '+esc(a.por):''}`:'';
+   if(p.resultado)return [[av,esc(p.resultado)].filter(Boolean).join(' · ')];
+   if(p.llego)return [[av,'El reparto está ahí'].filter(Boolean).join(' · ')];
+   const s=p.sigue?' · <span class="g">Sigue ahora</span>':'';
+   if(av)return [`<span class="g">${av}</span>${s}`];
+   if(a?.estado==='tomado')return mia?['<span class="g">Escrito en WhatsApp, falta apretar Enter</span>'+s,'Ir al chat','ok']:Date.now()-Date.parse(a.tomado_en)<600000?[`Lo está avisando ${esc(a.por)}${s}`]:[`${esc(a.por)} lo empezó y no lo mandó${s}`,'Avisar','ok'];
+   if(!p.numeros)return ['<span class="a">Falta vincular su WhatsApp</span>'+s,'Elegir número'];
+   return [(a?.estado==='omitido'?'Marcado para no avisar':'Sin avisar')+s,'Avisar',a?.estado==='omitido'?'':'ok'];
+  };
+  let ant='';
+  const pinta=()=>{
+   const h=(error?`<p class="er" role="alert">${esc(error)}</p>`:'')+(!viajes?(error?'':'<p class="va0">Cargando…</p>'):!viajes.length?'<p class="va0">No hay ningún reparto en la calle.</p>':viajes.map((v,i)=>`<h3>${esc(v.nombre)}</h3><ol>${v.paradas.map((p,j)=>{const [t,b,c]=est(v,p);return `<li class="${p.sigue&&!p.llego?'va':''}"><i>${p.pos}</i><div><b>${esc(p.cliente)}</b><p>${t}</p></div>${b?`<button type="button" class="${c||''}" data-l="av" data-i="${i}" data-j="${j}"${trabaja?' disabled':''}>${b}</button>`:''}</li>`}).join('')}</ol>`).join(''));
+   if(h!==ant){ant=h;m.innerHTML=h}
+  };
+  const cargar=async()=>{trabaja=true;pinta();const r=await pedir({t:'lista'});trabaja=false;error=r.error||'';if(r.viajes)viajes=r.viajes;pinta()};
+  d.addEventListener('click',async e=>{
+   const b=e.target.closest('[data-l]');if(!b||trabaja)return;if(b.dataset.l==='fin')return d.close();if(b.dataset.l==='act')return cargar();
+   const v=viajes[b.dataset.i],p=v.paradas[b.dataset.j];trabaja=true;pinta();const r=await pedir({t:'tomar',viaje:v.viaje,pedido:p.pedido});trabaja=false;error=r.error||'';pinta();if(r.ok)d.close();
+  });
+  d.addEventListener('close',()=>{lista=null;d.remove()});
+  if(!caja.isConnected)document.body.append(caja);
+  raiz.append(d);d.showModal();lista={pintar:pinta};cargar();
+ }
+ GM_addValueChangeListener(K+'estado',pintar);addEventListener('focus',pintar);document.addEventListener('visibilitychange',pintar);
+ GM_registerMenuCommand('Avisos de reparto',verLista);
+ setInterval(()=>{if(pintado&&(!vivo()||!caja.isConnected)){if(!vivo())pintado='-';pintar()}},5000);pintar();
+ if(enMarcial&&navigator.locks)navigator.locks.request('marcial-aviso-reparto',()=>{atender();return new Promise(()=>{})});
 }
+if(typeof location!=='undefined'&&['oscarbiach.github.io','localhost'].includes(location.hostname)){
+ avisoReparto(true);attachCards();setInterval(attachCards,850);return;
+}
+if(typeof location!=='undefined'&&typeof document!=='undefined')avisoReparto(false);
 /*pdf-lib
 MIT License
 
