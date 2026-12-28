@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Marcial – Seguimiento con un clic
 // @namespace    https://github.com/oscarbiach
-// @version      0.7.1
+// @version      0.8.0
 // @description  Abre el chat de WhatsApp Web con el mensaje escrito y anota el seguimiento en Marcial. El Enter lo da siempre la persona.
 // @updateURL    https://raw.githubusercontent.com/sudorygloria/marcial-ventas/main/marcial-seguimiento.user.js
 // @downloadURL  https://raw.githubusercontent.com/sudorygloria/marcial-ventas/main/marcial-seguimiento.user.js
@@ -19,6 +19,12 @@
 // @noframes
 // ==/UserScript==
 /* ┌─ LEER ANTES DE CAMBIAR ESTE ARCHIVO ───────────────────────────────────
+   │ 28/12/2026 · versión 0.8.0 (sale de la 0.7.1)
+   │ Qué se sumó: el aviso al cliente cuando sale el reparto. Lo muestra y lo pide la extensión Rentabilidad; acá solo se
+   │   abre el chat, se escribe el mensaje y se avisa cuando salió. También muestra el cartel en WhatsApp Web.
+   │ Está todo junto en «avisoMarcial» y «avisoWhatsApp». El seguimiento de clientes sigue igual.
+   │ No consulta la base: todo le llega de Rentabilidad por la página de Marcial. Nunca aprieta Enter.
+   │
    │ 28/12/2026 · versión 0.7.1 (sale de la 0.7.0)
    │ Qué pasaba: si Marcial no dejaba guardar el número de un cliente (por ejemplo, porque ese usuario no tiene
    │   permiso para vincular), la extensión lo volvía a pedir cada 30 segundos, para siempre. Eso cargaba la base
@@ -250,8 +256,8 @@
       const st = global('state'), c = cliente(clave), nuevo = ((st && st.pedidos) || []).some(p => norm(p.cliente) === clave && !p.eliminado_en && p.estado !== 'Cancelado' && !String(p.notas || '').startsWith('🔁 REPOSICIÓN') && c && String(p.fechaPedido || p.fecha).slice(0, 10) > c.ultimo);
       return { escrito: a && a.escrito ? String(a.escrito).slice(0, 10) : '', freno: pausa ? 'Quedó sin seguimiento' : nuevo ? 'Ya cargaron un pedido nuevo' : cargar.nombres.has(clave) ? 'Tiene un pedido para cargar' : '' };
     }
-    async function buscar(clave, q) {
-      const sb = global('sb'), c = cliente(clave); if (!sb || !c) throw new Error('Actualizá la agenda de Marcial');
+    async function buscar(clave, q, nombre) {
+      const sb = global('sb'), c = cliente(clave) || (nombre && { nombre, opciones: [], ultimo: '' }); if (!sb || !c) throw new Error('Actualizá la agenda de Marcial');
       const comunes = new Set(['para', 'casa', 'bar', 'resto', 'pizzeria', 'rotiseria', 'kiosco', 'almacen', 'burger', 'santa', 'san']);
       const pal = q ? [q] : [...new Set(norm(c.nombre).replace(/[^a-z0-9ñ ]/g, ' ').split(' ').filter(w => w.length >= 3))].sort((a, b) => comunes.has(a) - comunes.has(b) || b.length - a.length).slice(0, 3);
       const rs = await Promise.all(pal.map(q => sb.rpc('wa_contacts_page', { p_query: q, p_client: null, p_offset: 0, p_limit: 20 })));
@@ -273,7 +279,7 @@
     async function ejecutar(o) {
       if (o.usuario && o.usuario !== quien()) throw new Error(`Lo anotó ${o.usuario}: entrá a Marcial con ese usuario`);
       if (o.tipo === 'revisar') return revisar(o.clave);
-      if (o.tipo === 'buscar') return buscar(o.clave, o.q);
+      if (o.tipo === 'buscar') return buscar(o.clave, o.q, o.nombre);
       const sb = global('sb'), al = almacen(); if (!al || !quien()) throw new Error('Entrá a Marcial con tu usuario');
       if (o.tipo === 'pedido') {   // va a «Pedidos para cargar», igual que lo haría la app; el id evita duplicarlo
         const r = await sb.from('pedidos_a_cargar').upsert({ id: o.idPedido, autor: quien(), cliente: o.nombre, texto: o.texto }, { onConflict: 'id', ignoreDuplicates: true });
@@ -508,6 +514,182 @@
     }
     let espera; new MutationObserver(() => { clearTimeout(espera); espera = setTimeout(() => { decorar(); publicar(); }, 120); }).observe(document.body, { childList: true, subtree: true });
     setInterval(() => publicar(), 5000); publicar();
+    avisoMarcial();
+  }
+
+  // ═══ Aviso de reparto: la página de Marcial es el puente entre Rentabilidad y WhatsApp Web ═══
+  // Las dos extensiones no comparten memoria: se hablan con avisos dentro de la página de Marcial.
+  function avisoMarcial() {
+    const decir = x => document.dispatchEvent(new CustomEvent('marcial-aviso:de-wa', { detail: JSON.stringify(x) }));
+    const colas = () => GM_listValues().filter(k => k.startsWith('avo:')).map(k => leer(k)).filter(Boolean).sort((a, b) => a.ts - b.ts);
+    // Lo que pasó en WhatsApp queda guardado hasta que Marcial lo anota. Si hay un corte se reintenta cada vez más espaciado y se abandona al día.
+    const turnos = new Map(), pasar = o => decir({ t: 'cerrar', op: o.op, aviso: o.aviso, estado: o.estado });
+    function mandar() {
+      colas().forEach(o => {
+        const x = turnos.get(o.op) || { veces: 0, sigue: 0 }; if (Date.now() - o.ts > 864e5) return GM_deleteValue('avo:' + o.op);
+        if (Date.now() < x.sigue) return; x.sigue = Date.now() + Math.min(18e5, 3e4 * 2 ** x.veces++); turnos.set(o.op, x); pasar(o);
+      });
+    }
+    document.addEventListener('marcial-aviso:a-wa', async ev => {
+      const m = JSON.parse(ev.detail);
+      if (m.t === 'estado') return poner('av:estado', { vivo: m.vivo, carteles: m.carteles });
+      if (m.t === 'vivo') { const e = leer('av:estado', null); if (e) poner('av:estado', Object.assign(e, { vivo: m.vivo })); return; }
+      if (m.t === 'hecho' || (m.t === 'falla' && m.basta)) return GM_deleteValue('avo:' + m.op);
+      if (m.t !== 'abrir') return;
+      const id = uuid(); poner('av:abrir', { id, ts: Date.now(), aviso: m.aviso, texto: m.texto, telefonos: m.telefonos });
+      decir({ t: 'recibido' });
+      await esperar(900); if ((leer('av:visto', {}) || {}).id !== id) GM_openInTab('https://web.whatsapp.com/', { active: true });   // no había un WhatsApp Web abierto
+    });
+    GM_addValueChangeListener('av:orden', (k, v, o) => { if (o && Date.now() - o.ts < 10000) decir(o); });
+    GM_addValueChangeListener('av:cola', (k, v, op) => { const o = leer('avo:' + op, null); if (o) { turnos.set(op, { veces: 1, sigue: Date.now() + 3e4 }); pasar(o); } });
+    setInterval(() => { if (colas().length) mandar(); }, 30000); mandar();
+    decir({ t: 'hola' });
+  }
+
+  // ═══ Aviso de reparto en WhatsApp Web ═══
+  // Mientras hay un aviso en curso ocupa el panel; al terminar, el seguimiento de clientes vuelve a donde estaba.
+  function avisoWhatsApp(h) {
+    const { D, raiz, titulo, cuadro, texto, mensajes, main, B, link, nota } = h;
+    let V = leer('av:actual', null), base = null, tit = '', fuera = false, turno = 0, cand = null, busca = 0, num = '', error = '', llenar = null;
+    const guardar = () => poner('av:actual', V), activo = () => !!V;
+    const paso = (p, x) => { V = Object.assign({}, V, { paso: p }, x); guardar(); pintar(); };
+    const enSuChat = () => !!tit && titulo() === tit, puesto = () => V && V.paso === 'escribir' && enSuChat() && norm(texto()) === norm(V.texto);
+    const orden = x => poner('av:orden', Object.assign({ n: uuid(), ts: Date.now() }, x));
+    const anotar = (estado, id) => { const op = uuid(); poner('avo:' + op, { op, aviso: id || V.id, estado, ts: Date.now() }); poner('av:cola', op); };
+    const terminado = () => !V || ['enviado', 'fin'].includes(V.paso);
+    async function terminar(estado) {
+      if (!V) return; const v = V;
+      if (estado && !terminado()) { anotar(estado); if (puesto()) await h.meter('', enSuChat); }
+      if (V !== v) return; turno++; V = null; llenar = null; guardar(); if (v.antes) h.volver(v.antes); else h.pintar();
+    }
+
+    // El pedido llega de Marcial. Lo toma el WhatsApp Web que ya está abierto; si no había, el que se acaba de abrir.
+    function tomar(a) {
+      if (!a || Date.now() - a.ts > 90000 || (leer('av:visto', {}) || {}).id === a.id) return false;
+      poner('av:visto', { id: a.id }); try { window.focus(); } catch (e) { /* la persona cambia de pestaña */ }
+      if (V && V.id === a.aviso.id && V.paso === 'escribir' && enSuChat()) { V.texto = a.texto; guardar(); if (!texto()) escribir(); else cuadro().focus(); return true; }
+      const v = V, propio = puesto(), libre = !texto() || propio || !h.ajeno();
+      if (v && v.id !== a.aviso.id && !terminado()) anotar('soltar', v.id);
+      const seguir = () => {
+        const antes = v ? v.antes : h.pausa(); turno++; error = ''; num = ''; cand = null; tit = ''; base = null;
+        V = Object.assign({}, a.aviso, { clave: norm(a.aviso.cliente), texto: a.texto, telefonos: a.telefonos || [], antes, ts: Date.now() });
+        if (libre) elegir(); else paso('ocupado');
+      };
+      if (propio) h.meter('', enSuChat).then(seguir); else h.limpiar(seguir);
+      return true;
+    }
+    function elegir() {
+      const tels = [...new Set(V.telefonos.map(t => telLimpio(t.tel)))], g = (leer('numeros', {})[V.clave] || {}).tel;
+      const tel = g && (!tels.length || tels.includes(g)) ? g : tels.length === 1 ? tels[0] : ''; if (tel) abrirChat(tel); else cambiarNumero();
+    }
+    function abrirChat(tel) { paso('abriendo', { tel, ts: Date.now() }); location.assign('/send?phone=' + encodeURIComponent(tel)); }
+    async function alAbrir() {
+      const n = ++turno, fin = Date.now() + 60000; pintar();
+      while (Date.now() < fin && !(cuadro() && titulo())) {
+        await esperar(400); if (n !== turno) return;
+        const dlg = D.querySelector('[role="dialog"]'); if (dlg && /no (est[aá]|es)|inv[aá]lid/i.test(dlg.textContent) && /tel[eé]fono|n[uú]mero|whatsapp/i.test(dlg.textContent)) { const x = leer('numeros', {}); delete x[V.clave]; poner('numeros', x); error = 'Ese número no tiene WhatsApp.'; return paso('nochat'); }
+      }
+      if (!cuadro()) { error = 'WhatsApp no terminó de abrir el chat.'; return paso('nochat'); }
+      let ant = -1, iguales = 0; for (let i = 0; i < 25 && iguales < 4; i++) { await esperar(350); const k = main() ? main().querySelectorAll('[data-id]').length : 0; iguales = k === ant ? iguales + 1 : 0; ant = k; }
+      if (n !== turno || !V || !cuadro()) return;
+      tit = titulo(); const ms = mensajes(); base = ms.map(m => m.id);
+      if (ms.some(m => m.mio && m.fecha === hoy() && norm(m.texto) === norm(V.texto))) return paso('ya');
+      escribir();
+    }
+    // Si ya había algo escrito en ese chat no se toca, salvo que la persona lo pida.
+    async function escribir(forzar) {
+      const ajeno = !!texto() && norm(texto()) !== norm(V.texto); error = ''; paso('escribir', { borrador: ajeno && !forzar }); if (ajeno && !forzar) return;
+      const ok = await h.meter(V.texto, enSuChat); if (!V || V.paso !== 'escribir') return; error = ok ? '' : 'No pude escribir el mensaje. Copialo o escribilo vos.'; pintar();
+    }
+    const enviado = () => { if (terminado()) return; anotar('enviado'); paso('enviado'); };
+    // Se da por mandado solo cuando WhatsApp muestra en ese chat un mensaje nuevo como enviado.
+    function mirar() {
+      ubicar(); if (!V) return false;
+      if (['escribir', 'ya'].includes(V.paso)) {
+        const bien = enSuChat(); if (fuera === bien) { fuera = !bien; pintar(); }
+        if (bien && base) { const ms = mensajes(), u = base[base.length - 1], i = u ? ms.findIndex(m => m.id === u) : -1; if ((!u || i >= 0) && ms.slice(i + 1).some(m => m.enviado && !base.includes(m.id) && m.fecha === hoy())) enviado(); }
+      }
+      return true;
+    }
+
+    // ── Elegir el número ──
+    async function candidatos(q) {
+      const n = ++busca, v = V; cand = null; error = ''; if (llenar) llenar(); let l = [];
+      if (q === undefined && V.telefonos.length) l = V.telefonos.map(t => ({ tel: telLimpio(t.tel), nombre: t.nombre || 'Vinculado en Marcial', nota: t.ultimo ? `Último mensaje: ${corta(ymdAR(new Date(t.ultimo)))}` : 'Vinculado en Marcial' }));
+      else try { l = await h.pedir('buscar', V.clave, 20000, q, V.cliente); } catch (e) { error = e.message; }
+      if (n !== busca || V !== v && (!V || V.paso !== 'numero')) return; cand = l; if (llenar) llenar();
+    }
+    function cambiarNumero() { num = ''; cand = null; paso('numero'); candidatos(); }
+    function numero(tel, key, escrito) {
+      const n = leer('numeros', {}); n[V.clave] = { tel, ts: Date.now() }; poner('numeros', n);
+      if ((key || escrito) && leer('vincular', true)) h.anotar({ tipo: 'vincular', clave: V.clave, nombre: V.cliente, key: key || '', tel });
+      abrirChat(tel);
+    }
+    function elegirNumero() {
+      const i = el('input', { type: 'search', placeholder: 'Nombre en WhatsApp o número', 'aria-label': 'Buscar por nombre en WhatsApp o número', autocomplete: 'off' }), li = el('div', { class: 'op' }); let espera;
+      const fila = (t, d, on, off) => el('button', { type: 'button', class: 'b pick', on, disabled: !!off }, el('b', {}, t), el('span', {}, d));
+      llenar = () => {
+        const t = telAR(i.value), xs = cand || [];
+        li.replaceChildren(...[...xs.map(x => fila(x.nombre, `${telVer(x.tel)} · ${x.nota}`, () => numero(x.tel, x.key), x.ajeno)),
+          t && cand !== null && !xs.some(x => x.tel === t) ? fila(`Usar ${telVer(t)}`, error ? 'No pude consultar Marcial: queda solo en esta PC' : 'Marcial no tiene este contacto: queda solo en esta PC', () => numero(t, '', true)) : null,
+          cand === null ? el('div', { class: 'sub' }, 'Buscando…') : !xs.length && !t ? el('div', { class: 'sub' }, error || (i.value ? 'No hay ningún contacto con ese nombre o número.' : 'No encontré ninguno parecido. Buscalo por el nombre que tiene en WhatsApp.')) : null].filter(Boolean));
+      };
+      i.value = num; i.addEventListener('input', () => { num = i.value; clearTimeout(espera); busca++; cand = null; llenar(); const v = i.value.trim(), d = telAR(v); espera = setTimeout(() => candidatos(d ? d.slice(-10) : v.length > 1 ? v : undefined), 350); });
+      llenar(); return [nota('am', '¿Cuál es su WhatsApp?', V.telefonos.length > 1 ? 'Tiene más de un número. Elegí a cuál avisarle.' : 'Elegilo una vez y queda vinculado a este cliente.'), i, li];
+    }
+
+    // ── Panel ──
+    function cuerpo() {
+      const p = V.paso;
+      if (p === 'ocupado') return [nota('am', 'Tenés un mensaje a medio escribir', 'Mandalo o borralo antes de cambiar de chat.'), el('div', { class: 'op' }, B('Seguir con el aviso', elegir, 'p'))];
+      if (p === 'abriendo') return [nota('', 'Abriendo el chat…', telVer(V.tel))];
+      if (p === 'numero') return elegirNumero();
+      if (p === 'nochat') return [nota('er', 'No se abrió el chat', error || 'Probá de nuevo.'), el('div', { class: 'op' }, B('Reintentar', () => (V.tel ? abrirChat(V.tel) : elegir()), 'p'), B('Cambiar el número', cambiarNumero))];
+      if (p === 'duda') return [nota('am', '¿Mandaste el aviso?', 'WhatsApp se recargó y no llegué a verlo.'), el('div', { class: 'op' }, B('Sí, lo mandé', enviado, 'p'), B('No, abrir el chat', elegir))];
+      if (p === 'ya') return [nota('am', 'En este chat ya está el aviso de hoy', 'No hace falta mandarlo otra vez.'), el('div', { class: 'op' }, B('Anotar como avisado', enviado, 'p'), B('Escribirlo igual', () => escribir()))];
+      if (p === 'enviado') return [nota('ok', 'Listo, ya está avisado', 'Quedó anotado para todas las PC.')];
+      if (fuera) return [nota('am', 'Este no es el chat del cliente', `Volvé al chat de ${V.cliente} para seguir.`), B('Abrir su chat', () => abrirChat(V.tel), 'p')];
+      return [V.llego ? nota('am', 'El reparto ya llegó', 'No hace falta mandarlo.') : null, V.borrador ? nota('am', 'Ya había un borrador en este chat', 'No lo toqué.') : nota('', 'El mensaje está listo', 'Revisalo y apretá Enter para mandarlo. Cuando salga, queda anotado solo.'), error ? nota('er', error) : null,
+        V.borrador ? el('div', { class: 'op' }, B('Reemplazarlo por el aviso', () => escribir(true), 'p')) : null, link('Ya lo mandé y no lo anotó', enviado, 'so')];
+    }
+    function pintar(auto) {
+      if (!V) return h.pintar(auto); const foco = raiz.activeElement && raiz.activeElement.matches('input'); if (auto && foco) return;
+      h.correr(true); llenar = null; const fin = terminado(), otro = V.antes && h.nombre(V.antes), chat = ['escribir', 'ya', 'enviado'].includes(V.paso);
+      raiz.replaceChildren(el('div', { class: 'panel' + (h.oscuro() ? ' osc' : ''), role: 'complementary', 'aria-label': 'Aviso de reparto' },
+        el('div', { class: 'cab' }, el('b', {}, 'Aviso de reparto'), el('button', { type: 'button', 'aria-label': fin ? 'Cerrar' : 'Cerrar sin avisar', on: () => terminar('soltar') }, '✕')),
+        el('div', { class: 'cu' }, el('div', {}, el('h2', {}, V.cliente), el('div', { class: 'sub' }, `Parada ${V.pos} de ${V.total} · ${V.nombre}`), chat ? el('div', { class: 'wa' }, el('span', {}, 'WhatsApp: ', el('span', { class: 'te' }, telVer(V.tel))), fin ? null : link('Cambiar', cambiarNumero)) : null), cuerpo()),
+        el('div', { class: 'pie' }, fin ? B(otro ? `Volver a ${otro}` : 'Cerrar', () => terminar(), 'p') : B(V.llego ? 'Cerrar sin mandarlo' : 'No avisar a este cliente', () => terminar(V.llego ? 'soltar' : 'omitido')))));
+    }
+
+    // ── Cartel ── el mismo que muestra Rentabilidad en Marcial y en Dubix.
+    const caja = el('div', { id: 'mk-aviso' }), r2 = caja.attachShadow({ mode: 'open' }), hoja = new CSSStyleSheet(); let ultimo = '', mirado = '';
+    hoja.replaceSync(`:host{position:fixed!important;top:14px;right:18px;z-index:950;display:block!important}*{box-sizing:border-box}p{margin:0}.t{display:grid;gap:10px;font:400 13px/1.45 "Segoe UI",system-ui,-apple-system,Roboto,Arial,sans-serif;color:#f5faff;text-align:left;letter-spacing:normal}
+      section{width:345px;background:radial-gradient(ellipse at top right,#234f80,transparent 54%),linear-gradient(145deg,#102f55,#091f3e);border:1px solid #ffffff2b;border-radius:22px;box-shadow:0 15px 40px #081d4166;padding:13px 17px 16px}h4{margin:0 0 5px;font-size:11px;font-weight:750;letter-spacing:1.3px}
+      .su{color:#bbcee5}.cl{font-size:23px;font-weight:720;letter-spacing:-.4px;line-height:1.25;overflow-wrap:anywhere}.ve{color:#92ffdb;font-weight:600;font-size:14px;margin-top:4px}.am{color:#ffc277;font-weight:600;margin-top:5px}.bt{display:flex;gap:8px;margin-top:13px}
+      button{cursor:pointer;border:0;border-radius:10px;font:inherit;font-size:13.5px;font-weight:600;color:inherit;background:#ffffff1c;padding:10px 13px;min-height:40px}button:hover:not(:disabled){background:#ffffff33}button:disabled{opacity:.55}button:focus-visible{outline:3px solid #8ec0f5;outline-offset:2px}.ok{flex:1;background:#66ebba;color:#06291d;font-weight:700}.ok:hover:not(:disabled){background:#86f3cb}`);
+    r2.adoptedStyleSheets = [hoja]; D.documentElement.append(caja);
+    const ubicar = () => { const x = raiz.querySelector('.panel') ? '358px' : '18px'; if (caja.style.right !== x) caja.style.setProperty('right', x); if (ultimo && (leer('av:estado', {}).vivo || 0) < Date.now() - 180000) carteles(); };
+    function carteles() {
+      const e = leer('av:estado', null), cs = (e && Date.now() - e.vivo < 180000 ? e.carteles : []).filter(a => ['nuevo', 'yendo', 'otro'].includes(a.modo) && !(V && V.id === a.id && a.modo !== 'otro')).slice(-3).reverse();
+      if (V && V.paso === 'escribir' && !V.llego && e && e.carteles.some(a => a.id === V.id && a.modo === 'llego')) paso('escribir', { llego: true });
+      const j = JSON.stringify(cs); if (j !== ultimo) {
+        ultimo = cs.length ? j : '';
+        const boton = (t, cls, x) => el('button', { type: 'button', class: cls, on: ev => { ev.currentTarget.parentElement.querySelectorAll('button').forEach(b => { b.disabled = true; }); orden(x); setTimeout(() => { ultimo = '-'; carteles(); }, 4000); } }, t);
+        r2.replaceChildren(...(cs.length ? [el('div', { class: 't', role: 'status' }, cs.map(a => el('section', {}, el('h4', {}, 'AVISO DE REPARTO'), a.modo === 'otro' ? null : el('p', { class: 'su' }, 'El reparto va para'), el('p', { class: 'cl' }, a.cliente),
+          a.modo === 'otro' ? el('p', { class: 've' }, `Lo está avisando ${a.por}`) : a.modo === 'yendo' ? el('p', { class: 've' }, 'Abriendo su chat…') : [el('p', { class: 'su' }, `Parada ${a.pos} de ${a.total}${a.desde ? ` · salió recién de ${a.desde}` : ' · recién sale el reparto'}`), a.numeros ? null : el('p', { class: 'am' }, 'Falta vincular su WhatsApp'), a.falla ? el('p', { class: 'am' }, a.falla) : null,
+            el('div', { class: 'bt' }, boton(a.numeros ? 'Avisar por WhatsApp' : 'Elegir su número', 'ok', { t: 'tomar', viaje: a.viaje, pedido: a.pedido }), boton('Ahora no', '', { t: 'ocultar', aviso: a.id }))])))] : []));
+      }
+      const n = cs.find(a => a.modo === 'nuevo'); if (n && !D.hidden && D.hasFocus() && mirado !== n.id) { mirado = n.id; orden({ t: 'visto', aviso: n.id }); }
+    }
+
+    function arrancar() {
+      GM_addValueChangeListener('av:abrir', (k, v, a) => tomar(a)); GM_addValueChangeListener('av:estado', carteles); addEventListener('focus', carteles); carteles();
+      if (V && V.paso === 'abriendo' && Date.now() - V.ts < 90000) { h.pausa(); alAbrir(); return true; }
+      if (tomar(leer('av:abrir', null))) return true;
+      if (V && !terminado()) { h.pausa(); paso('duda'); return true; }
+      V = null; guardar(); return false;
+    }
+    return { activo, pintar, mirar, arrancar, dejar: async () => { if (!terminado()) anotar('soltar'); if (puesto()) await h.meter('', enSuChat); turno++; V = null; llenar = null; guardar(); } };
   }
 
   // ═══ WhatsApp Web ═══
@@ -524,8 +706,8 @@
     const enSuChat = () => !!M.titulo && titulo() === M.titulo;
 
     // Le pide algo a la pestaña de Marcial y espera la respuesta.
-    async function pedir(tipo, clave, ms, q) {
-      const o = guardarOp({ id: uuid(), tipo, clave, q: q || '', ts: Date.now(), estado: 'pend' }); poner('timbre', o.id);
+    async function pedir(tipo, clave, ms, q, nombre) {
+      const o = guardarOp({ id: uuid(), tipo, clave, q: q || '', nombre: nombre || '', ts: Date.now(), estado: 'pend' }); poner('timbre', o.id);
       for (const fin = Date.now() + ms; Date.now() < fin;) {
         await esperar(200); const r = leer('op:' + o.id, null);
         if (r && r.estado === 'ok') { GM_deleteValue('op:' + o.id); return r.res; }
@@ -627,8 +809,8 @@
       escribir(textos()[c ? c.tipo : 'habitual']);
     }
     // Pone el texto en el cuadro. Si hay un borrador que no puso la extensión, no lo toca salvo que la persona lo pida.
-    async function meter(t) {
-      const c = cuadro(); if (!c || !enSuChat()) return false;
+    async function meter(t, esta) {
+      const c = cuadro(); if (!c || !(esta || enSuChat)()) return false;
       c.focus(); await esperar(80);
       if (texto()) { D.execCommand('selectAll'); await esperar(180); }
       if (t) D.execCommand('insertText', false, t);
@@ -639,8 +821,9 @@
       const ajeno = texto() && texto() !== (A.puse || '').trim();
       paso('escribir', { borrador: !!ajeno && !forzar });
       if (ajeno && !forzar) return;
+      A.puse = t;   // antes de escribir: si justo llega un aviso de reparto, se sabe que el texto es de la extensión
       const ok = await meter(t); if (!A || A.paso !== 'escribir') return;
-      A.puse = t; A.borrador = false; guardar(); U.aviso = ok ? '' : 'No pude escribir el mensaje. Copialo o escribilo vos.'; pintar();
+      A.borrador = false; guardar(); U.aviso = ok ? '' : 'No pude escribir el mensaje. Copialo o escribilo vos.'; pintar();
     }
     function mirarEnvio() {
       if (!A || !['escribir', 'escribio', 'ya'].includes(A.paso)) return;
@@ -787,6 +970,7 @@
     }
     // auto: refresco de fondo; no se dibuja si la persona está escribiendo en el panel.
     function pintar(auto) {
+      if (aviso.activo()) return aviso.pintar(auto);
       const l = lista(), c = A && cliente(A.clave), foco = raiz.activeElement && raiz.activeElement.matches('textarea,input');
       if (auto && foco) return;
       const hay = !!(A || U.aviso) && !U.plegado; correr(hay);
@@ -806,13 +990,18 @@
     }
 
     // El pedido de abrir un chat viene de Marcial. Lo toma la pestaña de WhatsApp que ya está abierta; si no hay, la recién abierta.
-    function tomar(a) { if (!a || Date.now() - a.ts > 90000 || (leer('visto', {}) || {}).id === a.id) return false; poner('visto', { id: a.id }); try { window.focus(); } catch (e) { /* la persona cambia de pestaña */ } poner('salteados', { fecha: hoy(), claves: [] }); limpiarYseguir(() => ir(a.clave)); return true; }
+    function tomar(a) { if (!a || Date.now() - a.ts > 90000 || (leer('visto', {}) || {}).id === a.id) return false; poner('visto', { id: a.id }); try { window.focus(); } catch (e) { /* la persona cambia de pestaña */ } poner('salteados', { fecha: hoy(), claves: [] }); if (aviso.activo()) aviso.dejar().then(() => ir(a.clave)); else limpiarYseguir(() => ir(a.clave)); return true; }
     GM_addValueChangeListener('abrir', (k, v, a) => tomar(a));
     ['lista', 'dia', 'grupo'].forEach(k => GM_addValueChangeListener(k, () => pintar(true)));
     setInterval(mirarLista, 3000);
     ['pointermove', 'pointerdown', 'keydown', 'wheel'].forEach(k => addEventListener(k, () => { if (A || latio) latir(!!A && (!M.titulo || enSuChat())); }, { passive: true, capture: true }));
-    setInterval(() => { mirarEnvio(); if (U.llenar && titulo() !== U.visto) { U.visto = titulo(); U.llenar(); } if (A && A.fecha !== hoy()) { A = null; guardar(); pintar(); } }, 700);
+    setInterval(() => { if (aviso.mirar()) return; mirarEnvio(); if (U.llenar && titulo() !== U.visto) { U.visto = titulo(); U.llenar(); } if (A && A.fecha !== hoy()) { A = null; guardar(); pintar(); } }, 700);
     setInterval(() => { if (A && A.op && ['enviado', 'fin'].includes(A.paso)) pintar(true); }, 2000);
+    const aviso = avisoWhatsApp({ D, raiz, titulo, cuadro, texto, mensajes, main, B, link, nota, oscuro, correr, pedir, anotar, pintar, meter,
+      // Texto escrito por la persona que todavía no mandó. Lo que puso la extensión y nadie tocó no cuenta.
+      ajeno: () => !!texto() && !(A && A.puse && enSuChat() && texto() === A.puse.trim()), limpiar: f => limpiarYseguir(f),
+      pausa: () => { const c = A && !['enviado', 'fin'].includes(A.paso) ? A.clave : ''; A = null; guardar(); return c; }, volver: clave => { if (clave && cliente(clave)) ir(clave); else pintar(); }, nombre: clave => (cliente(clave) || {}).nombre });
+    if (aviso.arrancar()) return;
     if (!tomar(leer('abrir', null))) {
       if (A && A.paso === 'abriendo' && Date.now() - A.ts < 90000) alAbrir();
       else if (A && ['escribir', 'escribio', 'ya', 'abriendo', 'revisando', 'numero', 'nochat', 'sinmarcial'].includes(A.paso)) { A = null; guardar(); pintar(); }
