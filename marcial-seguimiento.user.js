@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Marcial – Seguimiento con un clic
 // @namespace    https://github.com/oscarbiach
-// @version      0.7.0
+// @version      0.7.1
 // @description  Abre el chat de WhatsApp Web con el mensaje escrito y anota el seguimiento en Marcial. El Enter lo da siempre la persona.
 // @updateURL    https://raw.githubusercontent.com/sudorygloria/marcial-ventas/main/marcial-seguimiento.user.js
 // @downloadURL  https://raw.githubusercontent.com/sudorygloria/marcial-ventas/main/marcial-seguimiento.user.js
@@ -18,6 +18,19 @@
 // @run-at       document-idle
 // @noframes
 // ==/UserScript==
+/* ┌─ LEER ANTES DE CAMBIAR ESTE ARCHIVO ───────────────────────────────────
+   │ 28/12/2026 · versión 0.7.1 (sale de la 0.7.0)
+   │ Qué pasaba: si Marcial no dejaba guardar el número de un cliente (por ejemplo, porque ese usuario no tiene
+   │   permiso para vincular), la extensión lo volvía a pedir cada 30 segundos, para siempre. Eso cargaba la base
+   │   y además frenaba los «Le escribí» y «No contestó» de ese mismo cliente.
+   │ Qué cambió, solo al guardar el número (tipo «vincular»):
+   │   1. Si Marcial dice que no, no se insiste más. El número sigue guardado en esa PC.
+   │   2. Si es un corte de internet o del servidor, se reintenta cada vez más espaciado (30 s, 1, 2, 4… hasta
+   │      30 minutos) y se abandona al día.
+   │   3. Ya no frena lo demás que haya para anotar de ese cliente.
+   │ No volver a poner un reintento fijo y sin límite. Partir siempre de esta versión, no de la 0.7.0.
+   │ Al cambiar algo: subir @version y sumar acá arriba la fecha, qué cambió y por qué.
+   └──────────────────────────────────────────────────────────────────────── */
 /* Dos partes que se hablan por la memoria de Tampermonkey (no sale de esta PC):
    · Marcial: arma la lista del día, revisa si algo cambió y guarda lo anotado por los mismos caminos que usa la app.
    · WhatsApp Web: abre el chat, escribe el mensaje en el cuadro y espera. NUNCA aprieta Enter ni Enviar.
@@ -253,6 +266,10 @@
       }));
       return [...m.values()].sort((a, b) => b.pts - a.pts).slice(0, q ? 8 : 5);
     }
+    // Marcial contestó que no (sin permiso, cliente o contacto que no corresponde): repetirlo daría siempre lo mismo.
+    // El 401 es la sesión vencida, que se renueva sola: ese sí se reintenta.
+    const falla = r => Object.assign(new Error(r.error.message), { rechazo: r.status !== 401 && ['42501', 'P0001', '40001'].includes(r.error.code) });
+    const pausa = o => (o.tipo === 'vincular' ? Math.min(18e5, 3e4 * 2 ** ((o.veces || 1) - 1)) : 3e4);
     async function ejecutar(o) {
       if (o.usuario && o.usuario !== quien()) throw new Error(`Lo anotó ${o.usuario}: entrá a Marcial con ese usuario`);
       if (o.tipo === 'revisar') return revisar(o.clave);
@@ -264,10 +281,10 @@
       }
       if (o.tipo === 'vincular') {
         if (!o.key) {   // número escrito a mano: se vincula si Marcial ya conoce ese contacto y no es de otro cliente
-          const b = await sb.rpc('wa_contacts_page', { p_query: o.tel.slice(-10), p_client: null, p_offset: 0, p_limit: 20 }); if (b.error) throw new Error(b.error.message);
+          const b = await sb.rpc('wa_contacts_page', { p_query: o.tel.slice(-10), p_client: null, p_offset: 0, p_limit: 20 }); if (b.error) throw falla(b);
           const x = (b.data || []).find(y => telLimpio(y.phone_number) === o.tel); if (!x || x.linked_client_name) return false; o = Object.assign({}, o, { key: x.contact_key });
         }
-        const r = await sb.rpc('wa_review_client_link', { p_client: o.nombre, p_contact: o.key }); if (r.error) throw new Error(r.error.message); vinc.ts = 0; return true; }
+        const r = await sb.rpc('wa_review_client_link', { p_client: o.nombre, p_contact: o.key }); if (r.error) throw falla(r); vinc.ts = 0; return true; }
       const r = o.tipo === 'escribi' ? await al.escribi({ clave: o.clave, fecha: o.fecha })
         : o.tipo === 'contacto' ? await al.contactoRegistrar({ id: o.id, clave: o.clave, resultado: o.resultado, volver_el: o.volver, nota: o.nota || '', ciclo: o.ciclo }) : { ok: false, error: 'Acción desconocida' };
       if (!r || !r.ok) throw new Error((r && r.error) || 'No se pudo guardar');
@@ -282,11 +299,14 @@
           if (o.estado === 'ok') continue;
           const lectura = o.tipo === 'revisar' || o.tipo === 'buscar';
           if (!lectura && trabados.has(o.clave)) continue;
-          if (!lectura) trabados.add(o.clave);
-          if ((o.desde && o.desde > Date.now()) || (o.estado === 'error' && Date.now() - (o.intento || 0) < 30000)) continue;
+          if (!lectura && o.tipo !== 'vincular') trabados.add(o.clave);
+          if ((o.desde && o.desde > Date.now()) || (o.estado === 'error' && Date.now() - (o.intento || 0) < pausa(o))) continue;
           if (lectura && (o.estado === 'error' || Date.now() - o.ts > 60000)) { if (Date.now() - o.ts > 60000) GM_deleteValue('op:' + o.id); continue; }
           try { const res = await ejecutar(o); const v = leer('op:' + o.id, null); if (v || !lectura) guardarOp(Object.assign({}, o, { estado: 'ok', res, error: '' })); if (!lectura) { cambio = true; trabados.delete(o.clave); } }
-          catch (e) { guardarOp(Object.assign({}, o, { estado: 'error', error: String((e && e.message) || e), intento: Date.now() })); }
+          catch (e) {
+            const basta = o.tipo === 'vincular' && (e.rechazo || Date.now() - o.ts > 864e5);   // se da por cerrado sin vincular
+            guardarOp(Object.assign({}, o, { estado: basta ? 'ok' : 'error', res: false, error: String((e && e.message) || e), intento: Date.now(), veces: (o.veces || 0) + 1 }));
+          }
         }
         ops().filter(o => o.estado === 'ok' && Date.now() - o.ts > 6e5).forEach(o => GM_deleteValue('op:' + o.id));
         if (cambio) { try { await W.SegUI.cargarDatos(true); } catch (e) { /* la app se actualiza sola */ } setTimeout(() => publicar(true), 400); }
