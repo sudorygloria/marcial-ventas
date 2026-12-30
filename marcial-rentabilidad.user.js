@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Marcial – Rentabilidad Dubix
 // @namespace    https://github.com/oscarbiach
-// @version      2.19.0
+// @version      2.19.1
 // @description  Marcial Ventas · Rentabilidad, acuerdos por cliente, sugerencias y controles de venta en Dubix. Aviso al cliente cuando sale el reparto.
 // @match        https://app.dubix.com.ar/*
 // @match        https://oscarbiach.github.io/marcial-pedidos/*
@@ -31628,6 +31628,23 @@ async function transfer(task){
    const btnCss='float:none;border:0;border-radius:8px;padding:8px 10px;font:600 12px system-ui;margin:4px 4px 0 0;';
    const control='box-sizing:border-box;width:100%;padding:7px;margin:4px 0;border:1px solid #b6c6d8;border-radius:7px;background:white;color:#102f55';
    const catalog=Object.values(settings.catalog).filter(p=>p.name&&p.code&&!p.ambiguous);
+   // Borra un solo renglón con el tacho de Dubix y confirma que los demás quedaron iguales.
+   const removeRow=async code=>{
+    const others=o=>saleKey({rows:o.rows.filter(r=>r.code!==code)});
+    const before=draft(),key=others(before),found=findRows().filter(r=>r.code===code);
+    const icons=found.length===1?[...found[0].el.closest('.row-grid-inline')?.querySelectorAll('[title="Eliminar detalle"]')||[]].filter(visible):[];
+    if(before.rows.filter(r=>r.code===code).length!==1||icons.length!==1)throw Error('No pude ubicar el tacho de ese renglón. Borralo en Dubix.');
+    icons[0].click();
+    for(let n=0;n<30;n++){
+     await pause(150);formGuard();
+     const o=getOrder();
+     if(o&&!o.issues.length&&!o.rows.some(r=>r.code===code)){
+      if(others(o)!==key)throw Error('Cambió otro renglón. Revisá el detalle de Dubix.');
+      return;
+     }
+    }
+    throw Error('Dubix no confirmó el borrado. Revisá el detalle.');
+   };
    for(const {source,reason} of pendingItems){
     const card=el(list,'div','','border-top:1px solid #dae4ed;margin-top:9px;padding:10px 0;line-height:1.4');
     el(card,'b',source.name);
@@ -31635,6 +31652,43 @@ async function transfer(task){
     const msg=el(card,'div',reason,'color:#93470a;margin:4px 0');
     const link=el(card,'button','Vincular o cambiar',btnCss+'background:#12385d;color:white');
     const manual=el(card,'button','Cargar a mano',btnCss+'background:#e7eff8;color:#173b64');
+    const drop=el(card,'button','Eliminar',btnCss+'background:#fdecec;color:#9b1c1c');
+    drop.setAttribute('aria-label','Eliminar '+source.name+' de esta carga');
+    // Saca el renglón de esta carga y del repaso y, si ya está en Dubix, también de ahí. El pedido original no cambia.
+    let solved=false;
+    drop.onclick=async e=>{
+     if(!e.isTrusted||transferring||adding||stop||card.hidden)return;
+     const current=watch,entry=current?.lines.find(x=>x.source===source),code=entry?.code;
+     const now=getOrder(),row=code&&now?.rows.find(r=>r.code===code);
+     const shared=!!row&&(entry.shared||current.lines.some(x=>x!==entry&&x.code===code));
+     let note='',deleted=false;
+     if(row&&!shared){
+      if(!confirm('¿Eliminar '+source.name+' también de Dubix? Se borra el renglón '+code.replace(/^@.*/,'Sin código')+' · '+(row.rawName||row.name)+' · '+qtyText(row.qty)+'.'))return;
+      transferring=true;drop.disabled=true;
+      try{await removeRow(code);deleted=true}
+      catch(err){msg.textContent=err.message;msg.style.color='#9b1c1c';return}
+      finally{transferring=false;drop.disabled=false}
+      note=' También se borró de Dubix.';
+     }else if(shared)note=' En Dubix comparte renglón con otro producto. Corregí ahí la cantidad.';
+     else if(code&&now?.issues.length)note=' No pude leer todo el detalle de Dubix. Fijate que no haya quedado ahí.';
+     const at=entry?current.lines.indexOf(entry):-1,counted=!solved,previous=root.querySelector('p').textContent;
+     if(at>=0)current.lines.splice(at,1);
+     card.hidden=true;if(counted){left--;update()}
+     if(counted&&!left&&!fix.length)report('Pendientes resueltos. Revisá pesos y precios antes de emitir');
+     const gone=document.createElement('div');gone.setAttribute('role','status');
+     gone.style.cssText='border-top:1px solid #dae4ed;margin-top:9px;padding:10px 0;line-height:1.4;color:#385673';
+     el(gone,'div',source.name+' · eliminado de esta carga.'+note);
+     if(!deleted){
+      const back=el(gone,'button','Deshacer',btnCss+'background:#e7eff8;color:#173b64');
+      back.onclick=ev=>{
+       if(!ev.isTrusted||transferring||adding||stop||!card.hidden)return;
+       if(at>=0&&watch===current)current.lines.splice(Math.min(at,current.lines.length),0,entry);
+       if(counted&&!left&&!fix.length)report(previous);
+       card.hidden=false;gone.remove();if(counted){left++;update()}render();
+      };
+     }
+     card.after(gone);render();
+    };
     const area=el(card,'div','');area.hidden=true;
     const search=el(area,'input','',control);search.placeholder='Nombre, marca o código de Dubix';
     const remote=el(area,'button','Buscar en Dubix',btnCss+'background:#e8f1fc;color:#173b64');
@@ -31743,6 +31797,7 @@ async function transfer(task){
        if(toggleBack&&product()&&scanToggle()){scanToggle().click();toggleBack=false;await pause(400)}
        link.hidden=true;manual.hidden=true;area.hidden=true;
        for(const b of card.querySelectorAll('button'))b.hidden=true;
+       solved=true;drop.hidden=false;
        msg.textContent=line.name+' agregado. Completá el peso en Dubix.'+(noCost(p.code)?' Falta el costo en la planilla.':'');
        try{await line.clearWeight(true)}catch(err){msg.textContent+=' '+err.message+' Revisá el valor automático.'}
        fix.push(line.name);left--;update();return;
@@ -31752,7 +31807,7 @@ async function transfer(task){
       if(persist)GM_setValue(linkKey(source),{code:p.code,name:p.name,group:p.group,fromDetail:!!p.fromDetail});
       msg.textContent=(persist?'Vinculado · ':'En el detalle · ')+p.code.replace(/^@.*/,'Sin código')+' · '+(rows[0].rawName||p.name)+(existing.length?' · Revisá el total manualmente.':line.weight?' · Revisá el peso.':' · Revisá la cantidad.')+(line.rounded||line.valueOnly?' '+line.reviewMessage:'')+(noCost(p.code)?' Falta el costo en la planilla.':'');
       if(line.valueOnly)fix.push(line.reviewMessage);
-      msg.style.color=line.valueOnly?'#9b1c1c':'#006957';area.hidden=true;link.hidden=true;manual.hidden=true;for(const b of card.querySelectorAll('button'))b.hidden=true;left--;update();
+      msg.style.color=line.valueOnly?'#9b1c1c':'#006957';area.hidden=true;link.hidden=true;manual.hidden=true;for(const b of card.querySelectorAll('button'))b.hidden=true;solved=true;drop.hidden=false;left--;update();
       if(!persist)return;
       const undo=el(card,'button','Olvidar vínculo',btnCss);
       undo.onclick=()=>{GM_setValue(linkKey(source),null);undo.remove();msg.textContent='Se olvidó el vínculo. El renglón de Dubix se conservó.'};
